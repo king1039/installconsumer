@@ -58,7 +58,8 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 Copy-Item -ToSession $session -Path $payload.PackagePath -Destination $remoteInstaller -Force -ErrorAction Stop
                 Write-InstallProgress '安装包复制完成。'
                 Write-InstallProgress 'PS> Process.Start(installer.exe, [安装参数已隐藏])'
-                Write-InstallProgress '已向目标机发送启动命令，正在等待安装程序退出；此窗口显示执行阶段，不读取安装包内部进度。'
+                Write-InstallProgress '准备通过 WinRM 启动安装程序。WinRM 是非交互会话，安装窗口通常不会显示在当前登录桌面。'
+                $script:installResult = $null
                 $installResult = Invoke-Command -Session $session -ScriptBlock {
                     param([string]$InstallerPath, [string]$ArgumentsJson, [int]$TimeoutMilliseconds)
                     function ConvertTo-CommandLineArgument([string]$Argument) {
@@ -103,17 +104,45 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                     $startInfo.UseShellExecute = $false
                     $startInfo.CreateNoWindow = $true
                     $process = [Diagnostics.Process]::Start($startInfo)
+                    if ($null -eq $process) {
+                        throw '目标服务器未能创建安装进程。'
+                    }
                     try {
-                        if (-not $process.WaitForExit($TimeoutMilliseconds)) {
-                            $process.Kill()
-                            $process.WaitForExit()
-                            return [pscustomobject]@{ exitCode = $null; timedOut = $true }
+                        [pscustomobject]@{
+                            kind = 'progress'
+                            message = "目标服务器已创建安装进程，PID=$($process.Id)。正在等待其退出。"
                         }
-                        return [pscustomobject]@{ exitCode = $process.ExitCode; timedOut = $false }
+                        $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+                        while ($true) {
+                            $remainingMilliseconds = $TimeoutMilliseconds - [int]$stopwatch.ElapsedMilliseconds
+                            if ($remainingMilliseconds -le 0) {
+                                if (-not $process.HasExited) {
+                                    $process.Kill()
+                                    $process.WaitForExit()
+                                }
+                                return [pscustomobject]@{ kind = 'result'; exitCode = $null; timedOut = $true }
+                            }
+                            $waitMilliseconds = [Math]::Min(60000, $remainingMilliseconds)
+                            if ($process.WaitForExit($waitMilliseconds)) {
+                                break
+                            }
+                            [pscustomobject]@{
+                                kind = 'progress'
+                                message = "安装程序仍在运行，已等待 $([int]$stopwatch.Elapsed.TotalMinutes) 分钟。"
+                            }
+                        }
+                        return [pscustomobject]@{ kind = 'result'; exitCode = $process.ExitCode; timedOut = $false }
                     } finally {
                         $process.Dispose()
                     }
-                } -ArgumentList $remoteInstaller, $payload.ArgumentsJson, $payload.TimeoutMilliseconds -ErrorAction Stop
+                } -ArgumentList $remoteInstaller, $payload.ArgumentsJson, $payload.TimeoutMilliseconds -ErrorAction Stop | ForEach-Object {
+                    if ($_.kind -eq 'progress') {
+                        Write-InstallProgress $_.message
+                    } else {
+                        $script:installResult = $_
+                    }
+                }
+                $installResult = $script:installResult
                 $result.exitCode = $installResult.exitCode
                 $result.timedOut = [bool]$installResult.timedOut
                 Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"

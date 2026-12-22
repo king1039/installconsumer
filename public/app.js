@@ -106,7 +106,7 @@
     const selected = byId("appId").value;
     byId("app-count").textContent = String(state.apps.length);
     byId("appId").innerHTML = `<option value="">选择要安装的 EXE 文件</option>${state.apps.map((item) =>
-      `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("")}`;
+      `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} · ${item.argsTemplate.length} 个参数 · ${dateLabel(item.createdAt)}</option>`).join("")}`;
     if (state.apps.some((item) => item.id === selected)) byId("appId").value = selected;
     byId("apps-list").innerHTML = state.apps.length ? state.apps.map((item) =>
       `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><small>${item.argsTemplate.length} 个参数模板行 · ${dateLabel(item.createdAt)}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-app="${escapeHtml(item.id)}" title="删除安装包">×</button></div></div>`).join("") : '<div class="empty-state">还没有上传安装包</div>';
@@ -438,11 +438,12 @@
     button.disabled = true;
     await runWithToast(async () => {
       const data = new FormData(form);
-      await api("/api/apps", { method: "POST", body: data });
+      const uploaded = await api("/api/apps", { method: "POST", body: data });
       form.reset();
       byId("file-name").textContent = "选择或拖放 EXE 文件";
       await refresh();
-      showToast("安装包上传成功");
+      byId("appId").value = uploaded.id;
+      showToast(`安装包上传成功，已选中新版本（${uploaded.argsTemplate.length} 个参数）`);
     });
     button.disabled = false;
   });
