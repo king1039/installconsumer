@@ -1,15 +1,16 @@
 # InstallConsumer
 
-InstallConsumer is an ASP.NET Core 10 IIS application for managing installer tasks, plus a Node.js Windows service agent that runs on each target server.
+InstallConsumer is an ASP.NET Core 10 IIS application for managing and remotely running installer tasks on Windows servers.
 
 ## Architecture
 
 - IIS hosts the portal through ASP.NET Core Module (in-process), like `TatooOpsPortal`. The portal does not require Node.js.
-- The portal uses its own username/password login and secure authentication cookie. `/api/agent` remains anonymous at IIS and authenticates each agent with its server-specific bearer token.
-- A new data directory is seeded with the initial administrator `admin` / `123456`. Change this password after the first login. Passwords are stored as salted PBKDF2 hashes; only administrators can manage users, and every user can change only their own password.
+- The portal uses its own username/password login and secure authentication cookie.
+- A new data directory is seeded with the initial administrator `admin` / `123456`. The first login is restricted to the change-password page until the default password is replaced. Passwords are stored as salted PBKDF2 hashes; only administrators can manage users, and every user can change only their own password.
 - The portal stores state and uploaded installers under `INSTALLCONSUMER_DATA_DIR` (default: `data` beside the published application).
-- Target servers run the Node.js agent service. It polls the portal, downloads tasks assigned to its server ID, and starts the chosen installer directly without a command shell.
-- Queued task inputs, including passwords, are stored in plaintext until an agent claims the task. Restrict access to the data directory; task inputs are removed when claimed.
+- The portal's background worker uses Kerberos PowerShell Remoting (WinRM) as the IIS application-pool identity. It copies an approved EXE to the registered target and starts it directly, without a command shell. No agent or Node.js installation is required on target servers.
+- Only administrators can register targets or upload/delete installers. Authenticated users can submit tasks using those administrator-approved targets and packages.
+- Queued task inputs, including passwords, are stored in plaintext in the state file until a worker claims the task. During execution, arguments are kept in a temporary JSON file under the data directory and removed afterward. Restrict access to the data directory. Installer arguments can also be visible to administrators on the target while the process runs.
 
 Installer argument syntax varies by product. Configure each EXE's arguments from its vendor documentation. Enter one argument per line and use placeholders such as `{brokerUrl}`, `{username}`, or `{password}`. These arguments are passed directly to the installer without shell expansion.
 
@@ -17,8 +18,8 @@ Installer argument syntax varies by product. Configure each EXE's arguments from
 
 - Build machine: .NET 10 SDK.
 - Portal server: IIS with the .NET 10 Hosting Bundle.
-- Target servers: Node.js 20 or later.
-- IIS HTTPS binding with a valid certificate. Agent endpoints must use HTTPS except for localhost development.
+- Target servers: Windows PowerShell Remoting enabled and reachable from the portal server.
+- IIS HTTPS binding with a valid certificate.
 
 ## Publish and deploy the portal
 
@@ -30,8 +31,8 @@ Installer argument syntax varies by product. Configure each EXE's arguments from
 
 2. Copy the **contents** of `publish` to `D:\inscom\installconsumer\bin\Release\net10.0\publish`, then set the IIS site's physical path to that exact directory. The root must contain `InstallConsumer.dll` and `web.config`.
 3. Install the .NET 10 Hosting Bundle on the server if it is not already installed. An installed .NET 10 Hosting Bundle for `TatooOpsPortal` can host this application too.
-4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory and bind it to HTTPS. The included `web.config` configures ASP.NET Core Module, allows the application login page, and sets a 513 MiB upload limit. URL Rewrite and ARR are not needed.
-5. In IIS Authentication, enable Anonymous Authentication and disable Windows Authentication. The app login protects management APIs; `/api/agent` is separately authenticated by its bearer token.
+4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory and bind it to HTTPS. Set the pool's **Start Mode** to `AlwaysRunning`, **Idle Time-out** to `0`, **Maximum Worker Processes** to `1`, and **Disable Overlapped Recycle** to `True`; avoid recycling it during an installation. The included `web.config` configures ASP.NET Core Module and a 513 MiB upload limit. URL Rewrite and ARR are not needed.
+5. In IIS Authentication, enable Anonymous Authentication and disable Windows Authentication. The portal's own login protects its management APIs.
 6. Put mutable data outside the published application directory. In `web.config`, add an environment variable under the `<aspNetCore>` element, for example:
 
    ```xml
@@ -40,27 +41,28 @@ Installer argument syntax varies by product. Configure each EXE's arguments from
    </environmentVariables>
    ```
 
-   Create that directory and grant Modify permission to the site's app-pool identity (for example, `IIS AppPool\InstallConsumer`). It contains uploaded EXEs and queued task inputs.
-7. Recycle the app pool and open the site's HTTPS URL. Sign in with `admin` / `123456`, then change the default password in **修改密码**. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
+   Create that directory and grant Modify permission to the site's app-pool identity. It contains uploaded EXEs, task state, and temporary task payloads.
+7. Set the app-pool identity to the domain account used for remote installation, for example `DOMAIN\adm`. Grant that account local administrator and WinRM access on each target. The portal uses the app-pool identity with Kerberos; no password file or per-target credential is stored by the application.
+8. Recycle the app pool and open the site's HTTPS URL. Sign in with `admin` / `123456`, then change the default password in **修改密码**. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
 
 `MAX_UPLOAD_BYTES` defaults to 512 MiB. The IIS request limit is 513 MiB to allow multipart overhead. If the application upload limit changes, set IIS `maxAllowedContentLength` slightly higher than the file limit.
 
-## Install a target-server agent
+## Configure remote installation
 
-1. In **配置管理**, add a unique server and download its one-time `agent-config.json`.
-2. Copy the published directory to the target server, place `agent-config.json` in its root, and run `npm ci` in that directory. The portal server itself does not need Node.js.
-3. Protect `agent-config.json` so only the agent service account and administrators can read it. If stored elsewhere, set `INSTALL_AGENT_CONFIG` in the agent service installation shell.
-4. Optionally set `AGENT_SERVICE_ACCOUNT`, `AGENT_SERVICE_PASSWORD`, and `AGENT_SERVICE_DOMAIN` before installing the service. From an elevated terminal, run:
+1. On each target, enable PowerShell Remoting from an elevated PowerShell session if it is not already enabled:
 
    ```powershell
-   npm run install:agent-service
+   Enable-PSRemoting -Force
    ```
 
-   If no service identity is configured, the agent runs as Local System. Grant it only the local rights required by the intended installers.
+2. Keep WinRM reachable only from the portal server's trusted network. Use a domain hostname or FQDN when registering a target; IP addresses are rejected because the connection uses Kerberos.
+3. In **配置管理**, add the target hostname. The portal tests a real WinRM command using the IIS app-pool identity and only saves the target if that test succeeds. Use **测试 WinRM 连接** to recheck a saved target.
+4. Upload a trusted EXE and configure its vendor-documented silent arguments. In **安装操作**, submit the task. The portal copies the EXE to a unique folder under the target's `%TEMP%\InstallConsumer`, runs it, records its exit code, and removes the temporary folder.
+5. Installers time out after two hours. Exit codes `0`, `1641`, and `3010` are treated as success; `1641`/`3010` indicate a reboot. If IIS stops during a task, the portal marks the task interrupted; check the target before retrying.
+6. On the first startup after upgrading from the old agent-based version, existing queued tasks are marked failed and are not run automatically. Review them and submit new tasks after verifying the target configuration.
 
-The portal marks a server online when its agent has polled within the last 20 seconds. Deleting a server invalidates its token; reinstall/re-register an agent to restore connectivity.
+The application-pool account must have the rights needed by the installer on the target. The IIS data directory and task history may contain sensitive installer parameters; restrict access and do not store the account password in a plaintext file.
 
 ## Development and checks
 
-- Run the portal locally with `dotnet run --project .\InstallConsumer.csproj`; sign in with the seeded administrator account on a fresh data directory.
-- Run agent tests with `npm test`.
+- Run the portal locally with `dotnet run --project .\InstallConsumer.csproj`; sign in with the seeded administrator account on a fresh data directory. Local development uses the current Windows identity for Kerberos, so remote tests require a domain account with target permissions.

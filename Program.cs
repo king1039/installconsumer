@@ -1,6 +1,4 @@
-using System.Security.Cryptography;
 using System.Security.Claims;
-using System.Text;
 using InstallConsumer.Models;
 using InstallConsumer.Services;
 using InstallConsumer.Endpoints;
@@ -35,6 +33,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = maxRequestBytes);
 builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = maxRequestBytes);
 builder.Services.AddSingleton<PortalStateStore>();
+builder.Services.AddSingleton<WindowsRemoteExecutor>();
+builder.Services.AddHostedService<InstallTaskWorker>();
 builder.Services
     .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
@@ -63,12 +63,19 @@ builder.Services
             var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
             var stamp = context.Principal?.FindFirst("security_stamp")?.Value;
             var store = context.HttpContext.RequestServices.GetRequiredService<PortalStateStore>();
-            var valid = await store.ReadAsync(state => state.Users.Any(user =>
-                user.Id == userId && user.SecurityStamp == stamp));
-            if (!valid)
+            var user = await store.ReadAsync(state => state.Users.FirstOrDefault(item =>
+                item.Id == userId && item.SecurityStamp == stamp));
+            if (user is null)
             {
                 context.RejectPrincipal();
                 await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return;
+            }
+            if (context.Principal?.IsInRole("admin") != user.IsAdmin ||
+                context.Principal?.HasClaim("must_change_password", "true") != user.MustChangePassword)
+            {
+                context.ReplacePrincipal(AccountEndpoints.CreatePrincipal(user));
+                context.ShouldRenew = true;
             }
         };
     });
@@ -97,8 +104,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/api") &&
-        !context.Request.Path.StartsWithSegments("/api/agent"))
+    if (context.Request.Path.StartsWithSegments("/api"))
     {
         if (!context.Request.Path.StartsWithSegments("/api/auth/login"))
         {
@@ -108,10 +114,26 @@ app.Use(async (context, next) =>
                 await context.Response.WriteAsJsonAsync(new { error = "请先登录。" });
                 return;
             }
-            if (context.Request.Path.StartsWithSegments("/api/users") && !context.User.IsInRole("admin"))
+            var mustChangePassword = context.User.HasClaim("must_change_password", "true");
+            var allowedDuringPasswordChange =
+                context.Request.Path.StartsWithSegments("/api/auth/password") ||
+                context.Request.Path.StartsWithSegments("/api/auth/logout") ||
+                context.Request.Path.StartsWithSegments("/api/auth/me");
+            if (mustChangePassword && !allowedDuringPasswordChange)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new { error = "当前账号没有用户管理权限。" });
+                await context.Response.WriteAsJsonAsync(new { error = "请先修改初始密码，再使用管理功能。" });
+                return;
+            }
+            var isAdminOnlyOperation =
+                context.Request.Path.StartsWithSegments("/api/users") ||
+                (HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsDelete(context.Request.Method)) &&
+                (context.Request.Path.StartsWithSegments("/api/servers") ||
+                 context.Request.Path.StartsWithSegments("/api/apps"));
+            if (isAdminOnlyOperation && !context.User.IsInRole("admin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { error = "当前账号没有执行此管理操作的权限。" });
                 return;
             }
             context.Items["authenticatedUser"] = context.User.Identity.Name;
@@ -131,38 +153,103 @@ app.MapGet("/api/servers", async (PortalStateStore store) =>
     return Results.Json(servers);
 });
 
-app.MapPost("/api/servers", async (CreateServerRequest request, PortalStateStore store) =>
+app.MapPost("/api/servers", async (
+    CreateServerRequest request,
+    PortalStateStore store,
+    WindowsRemoteExecutor remoteExecutor,
+    HttpContext context) =>
 {
     var name = request.Name?.Trim() ?? "";
-    if (name.Length is 0 or > 100)
+    if (!WindowsRemoteExecutor.IsValidTarget(name))
     {
-        return Results.Json(new { error = "Server 名称必填，且不能超过 100 个字符。" }, statusCode: 400);
+        return Results.Json(new { error = "请输入有效的 Windows 主机名或 FQDN；Kerberos WinRM 不接受 IP 地址。" }, statusCode: 400);
     }
 
-    var result = await store.MutateAsync(state =>
+    var exists = await store.ReadAsync(state => state.Servers.Any(server =>
+        string.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase)));
+    if (exists)
     {
-        if (state.Servers.Any(server => string.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase)))
+        return Results.Json(new { error = "该 Server 名称已存在。" }, statusCode: 409);
+    }
+
+    RemoteExecutionResult connection;
+    try
+    {
+        connection = await remoteExecutor.TestConnectionAsync(name, context.RequestAborted);
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+    {
+        return Results.Json(new { error = $"无法启动 WinRM 连接测试：{exception.Message}" }, statusCode: 502);
+    }
+    if (!connection.Success || connection.MachineName is null)
+    {
+        return Results.Json(new
         {
-            return new CreateServerResult(null, null, "该 Server 名称已存在。");
+            error = connection.Error ?? "WinRM 连接失败。",
+            machineName = connection.MachineName
+        }, statusCode: 502);
+    }
+
+    var server = new ServerRecord
+    {
+        Id = Guid.NewGuid().ToString(),
+        Name = name,
+        CreatedAt = UtcNow(),
+        ConnectionStatus = "connected",
+        RemoteMachineName = connection.MachineName,
+        LastConnectedAt = UtcNow()
+    };
+    var added = await store.MutateAsync(state =>
+    {
+        if (state.Servers.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
         }
-
-        var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        var server = new ServerRecord
-        {
-            Id = Guid.NewGuid().ToString(),
-            Name = name,
-            TokenHash = TokenHash(token),
-            CreatedAt = UtcNow()
-        };
         state.Servers.Add(server);
-        return new CreateServerResult(PublicServer(server), token, null);
+        return true;
     });
-    if (result.Error is not null)
+    if (!added)
     {
-        return Results.Json(new { error = result.Error }, statusCode: 409);
+        return Results.Json(new { error = "该 Server 名称已存在。" }, statusCode: 409);
     }
-    return Results.Json(new { server = result.Server, agentToken = result.Token }, statusCode: 201);
+    return Results.Json(new { server = PublicServer(server) }, statusCode: 201);
+});
+
+app.MapPost("/api/servers/{id}/test", async (
+    string id,
+    PortalStateStore store,
+    WindowsRemoteExecutor remoteExecutor,
+    HttpContext context) =>
+{
+    var server = await store.ReadAsync(state => state.Servers.FirstOrDefault(item => item.Id == id));
+    if (server is null) return Results.Json(new { error = "找不到该 Server。" }, statusCode: 404);
+    if (!WindowsRemoteExecutor.IsValidTarget(server.Name))
+    {
+        return Results.Json(new { error = "服务器名称无效，请删除后重新添加有效的 Windows 主机名。" }, statusCode: 400);
+    }
+
+    RemoteExecutionResult result;
+    try
+    {
+        result = await remoteExecutor.TestConnectionAsync(server.Name, context.RequestAborted);
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+    {
+        result = RemoteExecutionResult.Failed($"无法启动 WinRM 连接测试：{exception.Message}");
+    }
+    await store.MutateAsync(state =>
+    {
+        var current = state.Servers.FirstOrDefault(item => item.Id == id);
+        if (current is null) return false;
+        current.ConnectionStatus = result.Success ? "connected" : "failed";
+        current.RemoteMachineName = result.MachineName;
+        current.LastConnectedAt = result.Success ? UtcNow() : current.LastConnectedAt;
+        current.ConnectionError = result.Success ? null : result.Error;
+        return true;
+    });
+    return result.Success
+        ? Results.Json(new { machineName = result.MachineName })
+        : Results.Json(new { error = result.Error ?? "WinRM 连接失败。" }, statusCode: 502);
 });
 
 app.MapDelete("/api/servers/{id}", async (string id, PortalStateStore store) =>
@@ -369,101 +456,6 @@ app.MapPost("/api/install-tasks", async (InstallTaskRequest request, PortalState
         : Results.Json(result.Task, statusCode: 202);
 });
 
-app.MapGet("/api/agent/tasks/next", async (HttpContext context, PortalStateStore store) =>
-{
-    var server = await AuthenticateAgentAsync(context, store);
-    if (server is null) return Results.Json(new { error = "代理身份验证失败。" }, statusCode: 401);
-
-    var result = await store.MutateAsync(state =>
-    {
-        var currentServer = state.Servers.FirstOrDefault(item => item.Id == server.Id);
-        if (currentServer is null) return new AgentNextResult(401);
-        currentServer.LastSeenAt = UtcNow();
-        var task = state.Tasks.FirstOrDefault(item => item.ServerId == currentServer.Id && item.Status == "queued");
-        if (task is null) return new AgentNextResult(204);
-        var installer = state.Apps.FirstOrDefault(item => item.Id == task.AppId);
-        if (installer is null)
-        {
-            task.Status = "failed";
-            task.Error = "安装包已不存在。";
-            task.FinishedAt = UtcNow();
-            task.Values = null;
-            return new AgentNextResult(204);
-        }
-        task.Status = "running";
-        task.StartedAt = UtcNow();
-        var values = task.Values ?? new Dictionary<string, string>();
-        task.Values = null;
-        return new AgentNextResult(200, new
-        {
-            task.Id,
-            AppName = installer.Name,
-            installer.ArgsTemplate,
-            Values = values,
-            PackageUrl = $"/api/agent/tasks/{task.Id}/package"
-        });
-    });
-    if (result.StatusCode == 204) return Results.NoContent();
-    if (result.StatusCode == 401) return Results.Json(new { error = "代理已被注销。" }, statusCode: 401);
-    return Results.Json(result.Task);
-});
-
-app.MapPost("/api/agent/heartbeat", async (HttpContext context, PortalStateStore store) =>
-{
-    var server = await AuthenticateAgentAsync(context, store);
-    if (server is null) return Results.Json(new { error = "代理身份验证失败。" }, statusCode: 401);
-    var updated = await store.MutateAsync(state =>
-    {
-        var currentServer = state.Servers.FirstOrDefault(item => item.Id == server.Id);
-        if (currentServer is null) return false;
-        currentServer.LastSeenAt = UtcNow();
-        return true;
-    });
-    return updated ? Results.NoContent() : Results.Json(new { error = "代理已被注销。" }, statusCode: 401);
-});
-
-app.MapGet("/api/agent/tasks/{id}/package", async (string id, HttpContext context, PortalStateStore store) =>
-{
-    var server = await AuthenticateAgentAsync(context, store);
-    if (server is null) return Results.Json(new { error = "代理身份验证失败。" }, statusCode: 401);
-    var installerName = await store.ReadAsync(state =>
-    {
-        var task = state.Tasks.FirstOrDefault(item =>
-            item.Id == id && item.ServerId == server.Id && item.Status == "running");
-        return task is null ? null : state.Apps.FirstOrDefault(item => item.Id == task.AppId);
-    });
-    if (installerName is null) return Results.Json(new { error = "找不到此任务的安装包。" }, statusCode: 404);
-    var storedName = Path.GetFileName(installerName.StoredName);
-    if (storedName != installerName.StoredName) return Results.Json(new { error = "找不到此任务的安装包。" }, statusCode: 404);
-    var filePath = Path.Combine(store.UploadDirectory, storedName);
-    if (!File.Exists(filePath)) return Results.Json(new { error = "找不到此任务的安装包。" }, statusCode: 404);
-    return Results.File(filePath, "application/octet-stream", installerName.Name);
-});
-
-app.MapPost("/api/agent/tasks/{id}/result", async (string id, TaskResultRequest request, HttpContext context, PortalStateStore store) =>
-{
-    var server = await AuthenticateAgentAsync(context, store);
-    if (server is null) return Results.Json(new { error = "代理身份验证失败。" }, statusCode: 401);
-    var status = request.Status;
-    if (status is not ("success" or "failed"))
-    {
-        return Results.Json(new { error = "任务状态无效。" }, statusCode: 400);
-    }
-    var updated = await store.MutateAsync(state =>
-    {
-        var task = state.Tasks.FirstOrDefault(item =>
-            item.Id == id && item.ServerId == server.Id && item.Status == "running");
-        if (task is null) return false;
-        task.Status = status;
-        task.FinishedAt = UtcNow();
-        task.ExitCode = request.ExitCode;
-        task.Error = request.Error is { Length: > 0 and <= 500 } ? request.Error : null;
-        task.Values = null;
-        return true;
-    });
-    return updated ? Results.NoContent() : Results.Json(new { error = "找不到正在执行的任务。" }, statusCode: 404);
-});
-
 await app.RunAsync();
 
 static object PublicServer(ServerRecord server) => new
@@ -471,39 +463,16 @@ static object PublicServer(ServerRecord server) => new
     server.Id,
     server.Name,
     server.CreatedAt,
-    server.LastSeenAt
+    server.ConnectionStatus,
+    server.RemoteMachineName,
+    server.LastConnectedAt,
+    server.ConnectionError
 };
 
 static bool ActiveFor(PortalState state, Func<TaskRecord, bool> predicate) =>
     state.Tasks.Any(task => predicate(task) && task.Status is "queued" or "running");
 
-static string TokenHash(string token) =>
-    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
-
 static string UtcNow() => DateTimeOffset.UtcNow.ToString("O");
-
-static async Task<ServerRecord?> AuthenticateAgentAsync(HttpContext context, PortalStateStore store)
-{
-    var serverId = context.Request.Headers["X-Agent-Id"].FirstOrDefault() ?? "";
-    var authorization = context.Request.Headers["Authorization"].FirstOrDefault() ?? "";
-    var token = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-        ? authorization["Bearer ".Length..]
-        : "";
-    return await store.ReadAsync(state =>
-    {
-        var server = state.Servers.FirstOrDefault(item => item.Id == serverId);
-        if (server is null) return null;
-        var providedHash = Encoding.UTF8.GetBytes(TokenHash(token));
-        var storedHash = Encoding.UTF8.GetBytes(server.TokenHash);
-        return providedHash.Length == storedHash.Length &&
-            CryptographicOperations.FixedTimeEquals(providedHash, storedHash)
-            ? server
-            : null;
-    });
-}
-
-sealed record CreateServerResult(object? Server, string? Token, string? Error);
 sealed record DeleteResult(int StatusCode, string? Error);
 sealed record DeleteAppResult(int StatusCode, string? Error, string? StoredName = null);
 sealed record InstallTaskResult(object? Task, string? Error);
-sealed record AgentNextResult(int StatusCode, object? Task = null);

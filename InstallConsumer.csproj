@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="public\**\*;src\agent.js;scripts\*.js" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="public\**\*" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

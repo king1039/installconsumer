@@ -2,6 +2,7 @@ namespace InstallConsumer.Models;
 
 public sealed class PortalState
 {
+    public string ExecutionMode { get; set; } = "";
     public List<ServerRecord> Servers { get; set; } = [];
     public List<AppRecord> Apps { get; set; } = [];
     public List<TaskRecord> Tasks { get; set; } = [];
@@ -16,6 +17,7 @@ public sealed class UserRecord
     public string PasswordHash { get; set; } = "";
     public string SecurityStamp { get; set; } = "";
     public bool IsAdmin { get; set; }
+    public bool MustChangePassword { get; set; }
     public string CreatedAt { get; set; } = "";
 }
 
@@ -23,9 +25,11 @@ public sealed class ServerRecord
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    public string TokenHash { get; set; } = "";
     public string CreatedAt { get; set; } = "";
-    public string? LastSeenAt { get; set; }
+    public string ConnectionStatus { get; set; } = "unknown";
+    public string? RemoteMachineName { get; set; }
+    public string? LastConnectedAt { get; set; }
+    public string? ConnectionError { get; set; }
 }
 
 public sealed class AppRecord
@@ -67,4 +71,3 @@ public sealed record InstallTaskRequest(
     string? DatabaseName,
     string? DatabaseSchema,
     string? SourceQueue);
-public sealed record TaskResultRequest(string? Status, int? ExitCode, string? Error);

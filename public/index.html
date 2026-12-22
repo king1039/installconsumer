@@ -31,7 +31,7 @@
         </a>
         <div class="nav-label">工作区</div>
         <button class="nav-item active" data-page="operate" data-title="安装操作"><span class="nav-icon">↗</span>安装操作</button>
-        <button class="nav-item" data-page="configure" data-title="配置管理"><span class="nav-icon">⚙</span>配置管理</button>
+        <button id="configure-nav" class="nav-item" data-page="configure" data-title="配置管理"><span class="nav-icon">⚙</span>配置管理</button>
         <button id="users-nav" class="nav-item hidden" data-page="users" data-title="用户管理"><span class="nav-icon">♙</span>用户管理</button>
         <button class="nav-item" data-page="password" data-title="修改密码"><span class="nav-icon">⌑</span>修改密码</button>
         <div class="sidebar-bottom">
@@ -49,14 +49,14 @@
         <section id="operate-page" class="page">
           <div class="page-heading">
             <div><div class="eyebrow">INSTALLATION</div><h1>安装操作</h1><p>填写安装参数并提交到目标服务器执行。</p></div>
-            <span class="secure-pill"><span class="status-dot"></span> 代理在线状态实时同步</span>
+            <span class="secure-pill"><span class="status-dot"></span> Windows 远程连接</span>
           </div>
           <div class="content-grid">
             <section class="card form-card">
               <div class="card-heading"><div><h2>新建安装任务</h2><p>带 <span class="required">*</span> 的项目为必填项</p></div><span class="step-badge">01 <span>/</span> 01</span></div>
               <form id="install-form">
                 <div class="form-grid">
-                  <label class="field full"><span class="field-label">目标 Server <span class="required">*</span></span><select id="serverId" required><option value="">选择要安装的 Server</option></select><small class="field-hint">选择已配置安装代理的目标服务器</small></label>
+                  <label class="field full"><span class="field-label">目标 Server <span class="required">*</span></span><select id="serverId" required><option value="">选择要安装的 Server</option></select><small class="field-hint">选择已通过 WinRM 连接测试的 Windows 服务器</small></label>
                   <label class="field full"><span class="field-label">安装包 <span class="required">*</span></span><select id="appId" required><option value="">选择要安装的 EXE 文件</option></select><small class="field-hint">显示完整文件名，包含版本号</small></label>
                   <label class="field"><span class="field-label">安装后的名称 <span class="required">*</span></span><input name="installName" list="recent-installName" placeholder="例如：订单服务" required><datalist id="recent-installName"></datalist></label>
                   <label class="field"><span class="field-label">Broker URL</span><input name="brokerUrl" list="recent-brokerUrl" placeholder="https://broker.example.com"><datalist id="recent-brokerUrl"></datalist></label>
@@ -67,8 +67,8 @@
                   <label class="field"><span class="field-label">Database schema</span><input name="databaseSchema" list="recent-databaseSchema" placeholder="输入数据库 schema"><datalist id="recent-databaseSchema"></datalist></label>
                   <label class="field"><span class="field-label">Source queue</span><input name="sourceQueue" list="recent-sourceQueue" placeholder="输入 source queue"><datalist id="recent-sourceQueue"></datalist></label>
                 </div>
-                <div class="security-note"><span class="note-icon">i</span><span>密码通过 HTTPS 传递，任务被代理领取后会从服务端任务记录移除；排队期间会以明文保存在服务端状态文件中。若作为命令行参数，目标机管理员也可能在进程信息中看到它。</span></div>
-                <div class="form-footer"><span class="footer-note">请确认 Server 在线且已配置对应安装包参数模板。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
+                <div class="security-note"><span class="note-icon">i</span><span>门户使用 IIS 应用程序池的域账号，通过 Kerberos WinRM 复制并执行安装程序。安装参数中的密码在安装程序运行时也可能被目标机管理员从进程信息中看到。</span></div>
+                <div class="form-footer"><span class="footer-note">请确认目标机可通过 WinRM 访问，且安装包支持静默参数。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
               </form>
             </section>
           </div>
@@ -84,8 +84,8 @@
           </div>
           <div class="config-grid">
             <section class="card config-card">
-              <div class="card-heading"><div><h2>目标 Server</h2><p>添加服务器并下载该服务器专属代理配置</p></div><span class="count-badge" id="server-count">0</span></div>
-              <form id="server-form" class="inline-form"><label class="field"><span class="field-label">Server 名称</span><input name="name" maxlength="100" placeholder="例如：production-app-01" required></label><button class="primary-button" type="submit">＋ 添加 Server</button></form>
+              <div class="card-heading"><div><h2>目标 Server</h2><p>添加主机名并通过应用程序池域账号测试 WinRM</p></div><span class="count-badge" id="server-count">0</span></div>
+              <form id="server-form" class="inline-form"><label class="field"><span class="field-label">Windows 主机名</span><input name="name" maxlength="253" placeholder="例如：ZEUV04504" required><small class="field-hint">使用主机名或域名，不能填写 IP 地址（Kerberos 要求）。</small></label><button class="primary-button" type="submit">＋ 添加并测试</button></form>
               <div id="servers-list" class="list-stack"><div class="empty-state">还没有配置 Server</div></div>
             </section>
             <section class="card config-card">
@@ -132,9 +132,6 @@
       </main>
     </div>
 
-    <div id="server-modal" class="modal hidden">
-      <div class="modal-card"><span class="success-mark">✓</span><div class="eyebrow">SERVER ADDED</div><h2>Server 已添加</h2><p>下载专属代理配置，并在目标 Windows Server 上安装代理。令牌只在此处提供一次，请妥善保管。</p><button id="download-agent-config" class="primary-button">↓ 下载代理配置</button><button id="close-server-modal" class="text-button">完成</button></div>
-    </div>
     <div id="toast" class="toast" role="status"></div>
     <div id="error-panel" class="error-panel" role="alert" aria-live="assertive" hidden>
       <strong>错误信息</strong>

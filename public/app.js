@@ -1,6 +1,6 @@
 (() => {
   const fields = ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"];
-  const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, newServerConfig: null, toastTimer: null, refreshTimer: null };
+  const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, toastTimer: null, refreshTimer: null };
   const byId = (id) => document.getElementById(id);
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -92,8 +92,12 @@
       byId("servers-list").innerHTML = '<div class="empty-state">还没有配置 Server</div>';
     } else {
       byId("servers-list").innerHTML = state.servers.map((server) => {
-        const online = server.lastSeenAt && Date.now() - new Date(server.lastSeenAt).getTime() < 20000;
-        return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${online ? "代理在线" : "等待代理连接"}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-server="${escapeHtml(server.id)}" title="删除 Server">×</button></div></div>`;
+        const status = server.connectionStatus === "connected"
+          ? `WinRM 已连接 · ${escapeHtml(server.remoteMachineName || server.name)}`
+          : server.connectionStatus === "failed"
+            ? `连接失败 · ${escapeHtml(server.connectionError || "请检查 WinRM")}`
+            : "尚未测试 WinRM";
+        return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${status}</small></div><div class="row-actions"><button class="icon-button" data-test-server="${escapeHtml(server.id)}" title="测试 WinRM 连接" aria-label="测试 WinRM 连接">↻</button><button class="icon-button delete-button" data-delete-server="${escapeHtml(server.id)}" title="删除 Server" aria-label="删除 Server">×</button></div></div>`;
       }).join("");
     }
   }
@@ -112,7 +116,18 @@
     byId("task-count").textContent = `${state.tasks.length} 个任务`;
     byId("tasks-body").innerHTML = state.tasks.length ? state.tasks.map((task) => {
       const labels = { queued: "排队中", running: "执行中", success: "已完成", failed: "失败" };
-      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${task.status === "failed" ? escapeHtml(task.error || `退出码 ${task.exitCode ?? "未知"}`) : task.status === "success" ? "安装程序已正常退出" : "等待代理执行"}</td></tr>`;
+      const result = task.status === "failed"
+        ? escapeHtml(task.error || `退出码 ${task.exitCode ?? "未知"}`)
+        : task.status === "success" && task.exitCode === 3010
+          ? "安装成功，需要重启目标机"
+          : task.status === "success" && task.exitCode === 1641
+            ? "安装成功，目标机正在重启"
+            : task.status === "success"
+              ? "安装程序已正常退出"
+              : task.status === "running"
+                ? "正在通过 WinRM 执行"
+                : "等待执行";
+      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${result}</td></tr>`;
     }).join("") : '<tr><td class="table-empty" colspan="5">暂无安装任务</td></tr>';
   }
 
@@ -149,13 +164,29 @@
     byId("profile-name").textContent = state.currentUser.username;
     byId("profile-avatar").textContent = state.currentUser.username.slice(0, 1).toUpperCase();
     byId("sidebar-user").textContent = state.currentUser.username;
-    byId("users-nav").classList.toggle("hidden", !state.currentUser.isAdmin);
+    const canManage = state.currentUser.isAdmin && !state.currentUser.mustChangePassword;
+    byId("users-nav").classList.toggle("hidden", !canManage);
+    byId("configure-nav").classList.toggle("hidden", !canManage);
     byId("error-panel").hidden = true;
+  }
+
+  function showPage(pageName) {
+    const selectedPage = `${pageName}-page`;
+    document.querySelectorAll(".page").forEach((page) => page.classList.toggle("hidden", page.id !== selectedPage));
+    const selectedNav = document.querySelector(`.nav-item[data-page="${pageName}"]`);
+    document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item === selectedNav));
+    if (selectedNav) byId("breadcrumb").textContent = selectedNav.dataset.title;
+    if (pageName === "users") runWithToast(refreshUsers);
   }
 
   async function enterApplication(user) {
     state.currentUser = user;
     showApplication();
+    if (user.mustChangePassword) {
+      showPage("password");
+      showToast("首次登录请先修改初始密码");
+      return;
+    }
     await refresh();
     if (user.isAdmin) await refreshUsers();
     if (state.refreshTimer) clearInterval(state.refreshTimer);
@@ -190,7 +221,7 @@
       });
       form.reset();
       await enterApplication(user);
-      showToast(`已登录：${user.username}`);
+      if (!user.mustChangePassword) showToast(`已登录：${user.username}`);
     } catch (error) {
       showError(error);
     } finally {
@@ -209,11 +240,7 @@
 
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
-      document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item === button));
-      const selectedPage = `${button.dataset.page}-page`;
-      document.querySelectorAll(".page").forEach((page) => page.classList.toggle("hidden", page.id !== selectedPage));
-      byId("breadcrumb").textContent = button.dataset.title;
-      if (button.dataset.page === "users") runWithToast(refreshUsers);
+      showPage(button.dataset.page);
     });
   });
 
@@ -259,6 +286,8 @@
         }),
       });
       form.reset();
+      state.currentUser.mustChangePassword = false;
+      await enterApplication(state.currentUser);
       showToast("密码已修改");
     });
     button.disabled = false;
@@ -267,9 +296,10 @@
   byId("serverId").addEventListener("change", (event) => updateRecentInputs(event.target.value));
   byId("install-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const button = event.currentTarget.querySelector('button[type="submit"]');
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
-    const formData = new FormData(event.currentTarget);
+    const formData = new FormData(form);
     const payload = Object.fromEntries(formData.entries());
     payload.serverId = byId("serverId").value;
     payload.appId = byId("appId").value;
@@ -280,7 +310,7 @@
         body: JSON.stringify(payload),
       });
       saveRecentInputs(payload.serverId, formData);
-      event.currentTarget.elements.password.value = "";
+      form.elements.password.value = "";
       await refresh();
       showToast(`安装任务已提交：${result.id.slice(0, 8)}`);
     });
@@ -298,31 +328,13 @@
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: new FormData(form).get("name") }),
       });
-      state.newServerConfig = {
-        serverId: result.server.id,
-        apiBase: window.location.origin,
-        token: result.agentToken,
-      };
-      byId("server-modal").classList.remove("hidden");
       form.reset();
       await refresh();
+      showToast(`WinRM 连接成功：${result.server.remoteMachineName}`);
     });
     button.disabled = false;
   });
 
-  byId("download-agent-config").addEventListener("click", () => {
-    if (!state.newServerConfig) return;
-    const blob = new Blob([JSON.stringify(state.newServerConfig, null, 2)], { type: "application/json" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "agent-config.json";
-    link.click();
-    URL.revokeObjectURL(link.href);
-  });
-  byId("close-server-modal").addEventListener("click", () => {
-    byId("server-modal").classList.add("hidden");
-    state.newServerConfig = null;
-  });
   byId("dismiss-error").addEventListener("click", () => {
     byId("error-panel").hidden = true;
   });
@@ -361,6 +373,7 @@
 
   document.addEventListener("click", (event) => {
     const deleteServer = event.target.closest("[data-delete-server]");
+    const testServer = event.target.closest("[data-test-server]");
     const deleteApp = event.target.closest("[data-delete-app]");
     const deleteUser = event.target.closest("[data-delete-user]");
     if (deleteServer) runWithToast(async () => {
@@ -368,6 +381,16 @@
       await api(`/api/servers/${encodeURIComponent(deleteServer.dataset.deleteServer)}`, { method: "DELETE" });
       await refresh();
       showToast("Server 已删除");
+    });
+    if (testServer) runWithToast(async () => {
+      testServer.disabled = true;
+      try {
+        const result = await api(`/api/servers/${encodeURIComponent(testServer.dataset.testServer)}/test`, { method: "POST" });
+        await refresh();
+        showToast(`WinRM 连接成功：${result.machineName}`);
+      } finally {
+        testServer.disabled = false;
+      }
     });
     if (deleteApp) runWithToast(async () => {
       if (!confirm("确定删除此安装包？已排队或执行中的任务会阻止删除。")) return;

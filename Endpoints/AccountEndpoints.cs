@@ -62,7 +62,8 @@ public static class AccountEndpoints
         {
             id = context.User.FindFirstValue(ClaimTypes.NameIdentifier),
             username = context.User.Identity?.Name,
-            isAdmin = context.User.IsInRole("admin")
+            isAdmin = context.User.IsInRole("admin"),
+            mustChangePassword = context.User.HasClaim("must_change_password", "true")
         });
 
     private static async Task<IResult> ChangePassword(
@@ -95,6 +96,7 @@ public static class AccountEndpoints
             user.PasswordSalt = salt;
             user.PasswordHash = hash;
             user.SecurityStamp = Guid.NewGuid().ToString();
+            user.MustChangePassword = false;
             return new ChangePasswordResult(user, null);
         });
         if (result.Error is not null || result.User is null)
@@ -186,6 +188,7 @@ public static class AccountEndpoints
             new("security_stamp", user.SecurityStamp)
         };
         if (user.IsAdmin) claims.Add(new Claim(ClaimTypes.Role, "admin"));
+        if (user.MustChangePassword) claims.Add(new Claim("must_change_password", "true"));
         return new ClaimsPrincipal(new ClaimsIdentity(
             claims,
             CookieAuthenticationDefaults.AuthenticationScheme));
@@ -196,6 +199,7 @@ public static class AccountEndpoints
         user.Id,
         user.Username,
         user.IsAdmin,
+        user.MustChangePassword,
         user.CreatedAt
     };
 

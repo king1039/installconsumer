@@ -12,6 +12,7 @@ public sealed class PortalStateStore
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly string _statePath;
+    private readonly string _lockPath;
 
     public PortalStateStore(IConfiguration configuration, IWebHostEnvironment environment)
     {
@@ -24,6 +25,7 @@ public sealed class PortalStateStore
             : Path.GetFullPath(dataDirectory, environment.ContentRootPath);
         UploadDirectory = Path.Combine(DataDirectory, "uploads");
         _statePath = Path.Combine(DataDirectory, "state.json");
+        _lockPath = _statePath + ".lock";
     }
 
     public string DataDirectory { get; }
@@ -35,6 +37,7 @@ public sealed class PortalStateStore
         await _gate.WaitAsync();
         try
         {
+            await using var stateLock = await AcquireStateLockAsync();
             var stateExists = File.Exists(_statePath);
             var state = stateExists
                 ? await ReadStateUnlockedAsync()
@@ -51,8 +54,40 @@ public sealed class PortalStateStore
                     PasswordHash = hash,
                     SecurityStamp = Guid.NewGuid().ToString(),
                     IsAdmin = true,
+                    MustChangePassword = true,
                     CreatedAt = DateTimeOffset.UtcNow.ToString("O")
                 });
+                shouldWrite = true;
+            }
+            foreach (var admin in state.Users.Where(user =>
+                user.IsAdmin &&
+                string.Equals(user.Username, "admin", StringComparison.OrdinalIgnoreCase) &&
+                PasswordCredentials.Verify("123456", user.PasswordSalt, user.PasswordHash)))
+            {
+                if (!admin.MustChangePassword)
+                {
+                    admin.MustChangePassword = true;
+                    shouldWrite = true;
+                }
+            }
+            if (state.ExecutionMode != "winrm")
+            {
+                foreach (var task in state.Tasks.Where(item => item.Status == "queued"))
+                {
+                    task.Status = "failed";
+                    task.FinishedAt = DateTimeOffset.UtcNow.ToString("O");
+                    task.Error = "系统已切换为 WinRM 远程安装，旧任务未自动执行，请确认后重新提交。";
+                    task.Values = null;
+                }
+                state.ExecutionMode = "winrm";
+                shouldWrite = true;
+            }
+            foreach (var task in state.Tasks.Where(item => item.Status == "running"))
+            {
+                task.Status = "failed";
+                task.FinishedAt = DateTimeOffset.UtcNow.ToString("O");
+                task.Error = "门户进程重启时安装状态中断，请先检查目标服务器后再重试。";
+                task.Values = null;
                 shouldWrite = true;
             }
             if (shouldWrite) await WriteStateUnlockedAsync(state);
@@ -68,6 +103,7 @@ public sealed class PortalStateStore
         await _gate.WaitAsync();
         try
         {
+            await using var stateLock = await AcquireStateLockAsync();
             return read(await ReadStateUnlockedAsync());
         }
         finally
@@ -81,6 +117,7 @@ public sealed class PortalStateStore
         await _gate.WaitAsync();
         try
         {
+            await using var stateLock = await AcquireStateLockAsync();
             var state = await ReadStateUnlockedAsync();
             var result = mutate(state);
             await WriteStateUnlockedAsync(state);
@@ -97,6 +134,21 @@ public sealed class PortalStateStore
         await using var stream = File.OpenRead(_statePath);
         return await JsonSerializer.DeserializeAsync<PortalState>(stream, JsonOptions)
             ?? throw new InvalidDataException("Portal state file is empty.");
+    }
+
+    private async Task<FileStream> AcquireStateLockAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException exception) when ((exception.HResult & 0xFFFF) is 32 or 33)
+            {
+                await Task.Delay(50);
+            }
+        }
     }
 
     private async Task WriteStateUnlockedAsync(PortalState state)
