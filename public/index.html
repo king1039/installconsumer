@@ -31,6 +31,7 @@
         </a>
         <div class="nav-label">工作区</div>
         <button class="nav-item active" data-page="operate" data-title="安装操作"><span class="nav-icon">↗</span>安装操作</button>
+        <button class="nav-item" data-page="logs" data-title="安装日志"><span class="nav-icon">▤</span>安装日志</button>
         <button id="configure-nav" class="nav-item" data-page="configure" data-title="配置管理"><span class="nav-icon">⚙</span>配置管理</button>
         <button id="users-nav" class="nav-item hidden" data-page="users" data-title="用户管理"><span class="nav-icon">♙</span>用户管理</button>
         <button class="nav-item" data-page="password" data-title="修改密码"><span class="nav-icon">⌑</span>修改密码</button>
@@ -72,8 +73,14 @@
               </form>
             </section>
           </div>
+        </section>
+
+        <section id="logs-page" class="page hidden">
+          <div class="page-heading">
+            <div><div class="eyebrow">INSTALLATION LOGS</div><h1>安装日志</h1><p>查看安装任务的提交记录、执行状态和结果。</p></div>
+          </div>
           <section class="card tasks-card">
-            <div class="card-heading"><div><h2>最近安装任务</h2><p>最近提交的任务及执行结果</p></div><span class="task-count" id="task-count">0 个任务</span></div>
+            <div class="card-heading"><div><h2>任务记录</h2><p>已提交的安装任务及执行结果</p></div><span class="task-count" id="task-count">0 个任务</span></div>
             <div class="table-wrap"><table><thead><tr><th>安装包</th><th>目标 Server</th><th>提交时间</th><th>状态</th><th>结果</th></tr></thead><tbody id="tasks-body"><tr><td class="table-empty" colspan="5">暂无安装任务</td></tr></tbody></table></div>
           </section>
         </section>
