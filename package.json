@@ -1,0 +1,21 @@
+{
+  "name": "installconsumer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "IIS-hosted application installer portal and Windows agent",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "install:agent-service": "node scripts/install-agent-service.js",
+    "install:web-service": "node scripts/install-web-service.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "multer": "^2.0.2",
+    "node-windows": "^1.0.0-beta.8"
+  }
+}

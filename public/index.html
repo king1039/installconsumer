@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7fb">
+    <title>InstallConsumer · 应用部署</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <a class="brand" href="/" aria-label="InstallConsumer 首页">
+          <span class="brand-mark">IC</span>
+          <span><strong>InstallConsumer</strong><small>应用部署中心</small></span>
+        </a>
+        <div class="nav-label">工作区</div>
+        <button class="nav-item active" data-page="operate"><span class="nav-icon">↗</span>安装操作</button>
+        <button class="nav-item" data-page="configure"><span class="nav-icon">⚙</span>配置管理</button>
+        <div class="sidebar-bottom">
+          <span class="status-dot"></span>
+          <span>管理员验证已启用</span>
+          <button id="logout" class="logout" title="退出">↪</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="breadcrumbs">工作区 <span>/</span> <strong id="breadcrumb">安装操作</strong></div>
+          <div class="profile"><span class="profile-avatar">A</span><span>管理员</span></div>
+        </header>
+
+        <section id="operate-page" class="page">
+          <div class="page-heading">
+            <div><div class="eyebrow">INSTALLATION</div><h1>安装操作</h1><p>填写安装参数并提交到目标服务器执行。</p></div>
+            <span class="secure-pill"><span class="status-dot"></span> 代理在线状态实时同步</span>
+          </div>
+          <div class="content-grid">
+            <section class="card form-card">
+              <div class="card-heading"><div><h2>新建安装任务</h2><p>带 <span class="required">*</span> 的项目为必填项</p></div><span class="step-badge">01 <span>/</span> 01</span></div>
+              <form id="install-form">
+                <div class="form-grid">
+                  <label class="field full"><span class="field-label">目标 Server <span class="required">*</span></span><select id="serverId" required><option value="">选择要安装的 Server</option></select><small class="field-hint">选择已配置安装代理的目标服务器</small></label>
+                  <label class="field full"><span class="field-label">安装包 <span class="required">*</span></span><select id="appId" required><option value="">选择要安装的 EXE 文件</option></select><small class="field-hint">显示完整文件名，包含版本号</small></label>
+                  <label class="field"><span class="field-label">安装后的名称 <span class="required">*</span></span><input name="installName" list="recent-installName" placeholder="例如：订单服务" required><datalist id="recent-installName"></datalist></label>
+                  <label class="field"><span class="field-label">Broker URL</span><input name="brokerUrl" list="recent-brokerUrl" placeholder="https://broker.example.com"><datalist id="recent-brokerUrl"></datalist></label>
+                  <label class="field"><span class="field-label">Username</span><input name="username" list="recent-username" autocomplete="off" placeholder="输入用户名"><datalist id="recent-username"></datalist></label>
+                  <label class="field"><span class="field-label">Password</span><input name="password" type="password" autocomplete="new-password" placeholder="输入密码（不会保存到浏览器）"></label>
+                  <label class="field"><span class="field-label">Datasource</span><input name="datasource" list="recent-datasource" placeholder="输入 datasource"><datalist id="recent-datasource"></datalist></label>
+                  <label class="field"><span class="field-label">Database name</span><input name="databaseName" list="recent-databaseName" placeholder="输入数据库名称"><datalist id="recent-databaseName"></datalist></label>
+                  <label class="field"><span class="field-label">Database schema</span><input name="databaseSchema" list="recent-databaseSchema" placeholder="输入数据库 schema"><datalist id="recent-databaseSchema"></datalist></label>
+                  <label class="field"><span class="field-label">Source queue</span><input name="sourceQueue" list="recent-sourceQueue" placeholder="输入 source queue"><datalist id="recent-sourceQueue"></datalist></label>
+                </div>
+                <div class="security-note"><span class="note-icon">i</span><span>密码通过 HTTPS 传递，任务被代理领取后会从服务端任务记录移除；排队期间会以明文保存在服务端状态文件中。若作为命令行参数，目标机管理员也可能在进程信息中看到它。</span></div>
+                <div class="form-footer"><span class="footer-note">请确认 Server 在线且已配置对应安装包参数模板。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
+              </form>
+            </section>
+
+            <aside class="right-column">
+              <section class="card status-card">
+                <div class="card-heading"><div><h2>目标服务器</h2><p>代理连接状态</p></div><span class="live-pill"><i></i> 实时</span></div>
+                <div id="server-status" class="server-status"><div class="empty-state compact">添加服务器并安装代理后，状态将在此显示。</div></div>
+              </section>
+              <section class="card tip-card">
+                <div class="tip-icon">✦</div><div><h3>安装小贴士</h3><p>每个 EXE 的静默安装参数都不同。请在「配置管理」中按厂商文档设置参数模板，使用 <code>{brokerUrl}</code> 等字段占位符。</p></div>
+              </section>
+            </aside>
+          </div>
+          <section class="card tasks-card">
+            <div class="card-heading"><div><h2>最近安装任务</h2><p>最近提交的任务及执行结果</p></div><span class="task-count" id="task-count">0 个任务</span></div>
+            <div class="table-wrap"><table><thead><tr><th>安装包</th><th>目标 Server</th><th>提交时间</th><th>状态</th><th>结果</th></tr></thead><tbody id="tasks-body"><tr><td class="table-empty" colspan="5">暂无安装任务</td></tr></tbody></table></div>
+          </section>
+        </section>
+
+        <section id="configure-page" class="page hidden">
+          <div class="page-heading">
+            <div><div class="eyebrow">CONFIGURATION</div><h1>配置管理</h1><p>管理目标服务器、安装包和静默参数模板。</p></div>
+          </div>
+          <div class="config-grid">
+            <section class="card config-card">
+              <div class="card-heading"><div><h2>目标 Server</h2><p>添加服务器并下载该服务器专属代理配置</p></div><span class="count-badge" id="server-count">0</span></div>
+              <form id="server-form" class="inline-form"><label class="field"><span class="field-label">Server 名称</span><input name="name" maxlength="100" placeholder="例如：production-app-01" required></label><button class="primary-button" type="submit">＋ 添加 Server</button></form>
+              <div id="servers-list" class="list-stack"><div class="empty-state">还没有配置 Server</div></div>
+            </section>
+            <section class="card config-card">
+              <div class="card-heading"><div><h2>安装包</h2><p>上传 EXE 并设置厂商静默安装参数</p></div><span class="count-badge" id="app-count">0</span></div>
+              <form id="app-form">
+                <label class="upload-zone" for="exe-file"><span class="upload-icon">↑</span><strong id="file-name">选择或拖放 EXE 文件</strong><small>仅支持 .exe 格式</small><input id="exe-file" name="exe" type="file" accept=".exe,application/vnd.microsoft.portable-executable" required></label>
+                <label class="field template-field"><span class="field-label">静默参数模板</span><textarea name="argsTemplate" rows="5" placeholder="/quiet&#10;--install-name&#10;{installName}&#10;--broker-url&#10;{brokerUrl}"></textarea><small class="field-hint">每行一个命令行参数；包含空格时不需要额外加引号。按厂商文档填写。支持 {installName}、{brokerUrl}、{username}、{password}、{datasource}、{databaseName}、{databaseSchema}、{sourceQueue} 占位符。参数由操作系统直接传递，不经过命令行 Shell。</small></label>
+                <button class="primary-button upload-button" type="submit"><span>↑</span> 上传安装包</button>
+              </form>
+              <div id="apps-list" class="list-stack apps-stack"><div class="empty-state">还没有上传安装包</div></div>
+            </section>
+          </div>
+          <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。安装参数模板须根据对应 EXE 的厂商文档验证；卸载或删除前请确认没有待执行任务。</p></div>
+        </section>
+      </main>
+    </div>
+
+    <div id="auth-modal" class="modal">
+      <form id="auth-form" class="modal-card">
+        <span class="brand-mark">IC</span><div class="eyebrow">SECURE ACCESS</div><h2>管理员验证</h2><p>输入部署时配置的管理员访问令牌。</p>
+        <label class="field"><span class="field-label">管理员令牌</span><input id="admin-token" type="password" autocomplete="current-password" required></label>
+        <div id="auth-error" class="inline-error"></div>
+        <button class="primary-button" type="submit">安全登录</button>
+      </form>
+    </div>
+
+    <div id="server-modal" class="modal hidden">
+      <div class="modal-card"><span class="success-mark">✓</span><div class="eyebrow">SERVER ADDED</div><h2>Server 已添加</h2><p>下载专属代理配置，并在目标 Windows Server 上安装代理。令牌只在此处提供一次，请妥善保管。</p><button id="download-agent-config" class="primary-button">↓ 下载代理配置</button><button id="close-server-modal" class="text-button">完成</button></div>
+    </div>
+    <div id="toast" class="toast" role="status"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
