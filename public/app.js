@@ -1,6 +1,6 @@
 (() => {
   const fields = ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"];
-  const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, toastTimer: null, refreshTimer: null };
+  const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, toastTimer: null, refreshTimer: null, taskLogTimer: null, taskLogRefreshInProgress: false, activeTaskId: null };
   const byId = (id) => document.getElementById(id);
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -127,8 +127,63 @@
               : task.status === "running"
                 ? "正在通过 WinRM 执行"
                 : "等待执行";
-      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${result}</td></tr>`;
-    }).join("") : '<tr><td class="table-empty" colspan="5">暂无安装任务</td></tr>';
+      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${escapeHtml(task.submittedBy || "未知用户")}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${result}</td></tr>`;
+    }).join("") : '<tr><td class="table-empty" colspan="6">暂无安装任务</td></tr>';
+  }
+
+  function renderExecutionConsole() {
+    const output = byId("execution-log");
+    const status = byId("execution-state");
+    let task = state.tasks.find((item) => item.id === state.activeTaskId);
+    if (!task) {
+      task = state.tasks[0];
+      state.activeTaskId = task?.id || null;
+    }
+    if (!task) {
+      status.textContent = "等待安装任务";
+      output.textContent = "等待提交安装任务。";
+      return;
+    }
+
+    const labels = { queued: "排队中", running: "执行中", success: "已完成", failed: "失败" };
+    status.textContent = labels[task.status] || task.status;
+    const lines = (task.logs || []).map((entry) => {
+      const timestamp = new Date(entry.timestamp);
+      const time = Number.isNaN(timestamp.getTime())
+        ? "--:--:--"
+        : new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(timestamp);
+      return `[${time}] ${entry.message}`;
+    });
+    output.textContent = lines.length
+      ? lines.join("\n")
+      : "该任务尚无执行日志（可能是部署前创建的历史任务）。";
+    output.scrollTop = output.scrollHeight;
+  }
+
+  function syncTaskLogPolling() {
+    const task = state.tasks.find((item) => item.id === state.activeTaskId);
+    const isActive = task && (task.status === "queued" || task.status === "running");
+    if (isActive && !state.taskLogTimer) {
+      state.taskLogTimer = setInterval(async () => {
+        if (state.taskLogRefreshInProgress) return;
+        state.taskLogRefreshInProgress = true;
+        try {
+          await runWithToast(refreshTasks);
+        } finally {
+          state.taskLogRefreshInProgress = false;
+        }
+      }, 1500);
+    } else if (!isActive && state.taskLogTimer) {
+      clearInterval(state.taskLogTimer);
+      state.taskLogTimer = null;
+    }
+  }
+
+  async function refreshTasks() {
+    state.tasks = await api("/api/tasks");
+    renderTasks();
+    renderExecutionConsole();
+    syncTaskLogPolling();
   }
 
   async function refresh() {
@@ -138,6 +193,8 @@
     renderServers();
     renderApps();
     renderTasks();
+    renderExecutionConsole();
+    syncTaskLogPolling();
   }
 
   async function refreshUsers() {
@@ -151,6 +208,18 @@
       return `<div class="config-row"><div class="config-row-main"><strong>${escapeHtml(user.username)}${isCurrentUser ? "（当前账号）" : ""}</strong><small>${role} · ${dateLabel(user.createdAt)}</small></div><div class="row-actions">${deleteButton}</div></div>`;
     }).join("") : '<div class="empty-state">暂无用户</div>';
   }
+
+  byId("refresh-tasks").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "刷新中…";
+    await runWithToast(async () => {
+      await refreshTasks();
+      showToast("任务状态已更新");
+    });
+    button.disabled = false;
+    button.textContent = "↻ 刷新";
+  });
 
   function showLogin() {
     byId("app-shell").classList.add("hidden");
@@ -198,6 +267,8 @@
       if (error.status === 401 && state.currentUser) {
         state.currentUser = null;
         if (state.refreshTimer) clearInterval(state.refreshTimer);
+        if (state.taskLogTimer) clearInterval(state.taskLogTimer);
+        state.taskLogTimer = null;
         showLogin();
       }
       showError(error);
@@ -234,6 +305,8 @@
       await api("/api/auth/logout", { method: "POST" });
       state.currentUser = null;
       if (state.refreshTimer) clearInterval(state.refreshTimer);
+      if (state.taskLogTimer) clearInterval(state.taskLogTimer);
+      state.taskLogTimer = null;
       showLogin();
     });
   });
@@ -309,6 +382,9 @@
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
+      state.activeTaskId = result.id;
+      byId("execution-state").textContent = "任务已提交";
+      byId("execution-log").textContent = "任务已提交，等待后台执行器领取。";
       saveRecentInputs(payload.serverId, formData);
       form.elements.password.value = "";
       await refresh();

@@ -73,6 +73,13 @@
               </form>
             </section>
           </div>
+          <section class="execution-console" aria-label="安装执行进度">
+            <div class="console-header">
+              <div class="console-title"><span class="console-lights"><i></i><i></i><i></i></span><strong>执行进度</strong><small>命令参数已脱敏</small></div>
+              <span id="execution-state">等待安装任务</span>
+            </div>
+            <pre id="execution-log" role="log" aria-live="polite" aria-relevant="additions">等待提交安装任务。</pre>
+          </section>
         </section>
 
         <section id="logs-page" class="page hidden">
@@ -80,8 +87,8 @@
             <div><div class="eyebrow">INSTALLATION LOGS</div><h1>安装日志</h1><p>查看安装任务的提交记录、执行状态和结果。</p></div>
           </div>
           <section class="card tasks-card">
-            <div class="card-heading"><div><h2>任务记录</h2><p>已提交的安装任务及执行结果</p></div><span class="task-count" id="task-count">0 个任务</span></div>
-            <div class="table-wrap"><table><thead><tr><th>安装包</th><th>目标 Server</th><th>提交时间</th><th>状态</th><th>结果</th></tr></thead><tbody id="tasks-body"><tr><td class="table-empty" colspan="5">暂无安装任务</td></tr></tbody></table></div>
+            <div class="card-heading"><div><h2>任务记录</h2><p>已提交的安装任务及执行结果</p></div><div class="task-heading-actions"><span class="task-count" id="task-count">0 个任务</span><button id="refresh-tasks" class="icon-button refresh-button" type="button" aria-label="刷新任务状态" title="刷新任务状态">↻ 刷新</button></div></div>
+            <div class="table-wrap"><table><thead><tr><th>安装包</th><th>目标 Server</th><th>操作人</th><th>提交时间</th><th>状态</th><th>结果</th></tr></thead><tbody id="tasks-body"><tr><td class="table-empty" colspan="6">暂无安装任务</td></tr></tbody></table></div>
           </section>
         </section>
 

@@ -47,6 +47,7 @@ public sealed class TaskRecord
     public string ServerId { get; set; } = "";
     public string AppId { get; set; } = "";
     public string AppName { get; set; } = "";
+    public string SubmittedBy { get; set; } = "";
     public string Status { get; set; } = "";
     public string CreatedAt { get; set; } = "";
     public string? StartedAt { get; set; }
@@ -54,7 +55,10 @@ public sealed class TaskRecord
     public int? ExitCode { get; set; }
     public string? Error { get; set; }
     public Dictionary<string, string>? Values { get; set; }
+    public List<TaskLogEntry> Logs { get; set; } = [];
 }
+
+public sealed record TaskLogEntry(string Timestamp, string Message);
 
 public sealed record CreateServerRequest(string? Name);
 public sealed record LoginRequest(string? Username, string? Password);

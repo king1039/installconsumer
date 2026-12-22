@@ -14,6 +14,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
     };
 
     private const int InstallerTimeoutMilliseconds = 2 * 60 * 60 * 1000;
+    private const string ProgressPrefix = "INSTALLCONSUMER_PROGRESS:";
     private static readonly string EncodedPowerShellScript =
         Convert.ToBase64String(Encoding.Unicode.GetBytes(PowerShellScript));
     private static readonly Regex TargetPattern = new(
@@ -22,6 +23,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
     private const string PowerShellScript = """
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $ErrorActionPreference = 'Stop'
+        function Write-InstallProgress([string]$Message) {
+            [Console]::Out.WriteLine('INSTALLCONSUMER_PROGRESS:' + $Message)
+            [Console]::Out.Flush()
+        }
         $payload = [IO.File]::ReadAllText($env:INSTALLCONSUMER_PAYLOAD, [Text.Encoding]::UTF8) | ConvertFrom-Json
         $result = [ordered]@{
             success = $false
@@ -33,12 +38,15 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         $session = $null
         $remoteDirectory = $null
         try {
+            Write-InstallProgress "PS> New-PSSession -ComputerName '$($payload.Target)' -Authentication Kerberos"
             $sessionOptions = New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 30000
             $session = New-PSSession -ComputerName $payload.Target -Authentication Kerberos -SessionOption $sessionOptions -ErrorAction Stop
             $result.machineName = [string](Invoke-Command -Session $session -ScriptBlock { [Environment]::MachineName } -ErrorAction Stop)
+            Write-InstallProgress "WinRM 连接成功：$($result.machineName)"
             if ($payload.Mode -eq 'test') {
                 $result.success = $true
             } else {
+                Write-InstallProgress 'PS> Invoke-Command：准备目标机临时目录'
                 $remoteDirectory = [string](Invoke-Command -Session $session -ScriptBlock {
                     param([string]$TaskId)
                     $directory = Join-Path (Join-Path $env:TEMP 'InstallConsumer') $TaskId
@@ -46,7 +54,11 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                     $directory
                 } -ArgumentList $payload.TaskId -ErrorAction Stop)
                 $remoteInstaller = Join-Path $remoteDirectory 'installer.exe'
+                Write-InstallProgress "PS> Copy-Item -ToSession '$([IO.Path]::GetFileName($payload.PackagePath))' -> '$remoteInstaller'"
                 Copy-Item -ToSession $session -Path $payload.PackagePath -Destination $remoteInstaller -Force -ErrorAction Stop
+                Write-InstallProgress '安装包复制完成。'
+                Write-InstallProgress 'PS> Process.Start(installer.exe, [安装参数已隐藏])'
+                Write-InstallProgress '已向目标机发送启动命令，正在等待安装程序退出；此窗口显示执行阶段，不读取安装包内部进度。'
                 $installResult = Invoke-Command -Session $session -ScriptBlock {
                     param([string]$InstallerPath, [string]$ArgumentsJson, [int]$TimeoutMilliseconds)
                     function ConvertTo-CommandLineArgument([string]$Argument) {
@@ -104,6 +116,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 } -ArgumentList $remoteInstaller, $payload.ArgumentsJson, $payload.TimeoutMilliseconds -ErrorAction Stop
                 $result.exitCode = $installResult.exitCode
                 $result.timedOut = [bool]$installResult.timedOut
+                Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"
                 $result.success = -not $result.timedOut -and $result.exitCode -in @(0, 1641, 3010)
                 if ($result.timedOut) {
                     $result.error = '安装程序运行超过 2 小时，已终止。'
@@ -113,14 +126,17 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             }
         } catch {
             $result.error = $_.Exception.Message
+            Write-InstallProgress '远程执行失败，请查看任务错误信息。'
         } finally {
             if ($session) {
                 if ($remoteDirectory -and $result.exitCode -ne 1641) {
                     try {
+                        Write-InstallProgress 'PS> Remove-Item -LiteralPath <目标机临时目录>'
                         Invoke-Command -Session $session -ScriptBlock {
                             param([string]$Directory)
                             Remove-Item -LiteralPath $Directory -Recurse -Force -ErrorAction Stop
                         } -ArgumentList $remoteDirectory -ErrorAction Stop
+                        Write-InstallProgress '目标机临时文件已清理。'
                     } catch {
                         $result.success = $false
                         $result.error = '无法清理目标服务器上的安装临时文件。'
@@ -154,7 +170,8 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         string taskId,
         string packagePath,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        Func<string, Task> progressCallback) =>
         RunPowerShellAsync(
             new PowerShellPayload(
                 "install",
@@ -164,12 +181,14 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 JsonSerializer.Serialize(arguments),
                 InstallerTimeoutMilliseconds),
             TimeSpan.FromMilliseconds(InstallerTimeoutMilliseconds + 60_000),
-            cancellationToken);
+            cancellationToken,
+            progressCallback);
 
     private async Task<RemoteExecutionResult> RunPowerShellAsync(
         PowerShellPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, Task>? progressCallback = null)
     {
         var jobDirectory = Path.Combine(store.DataDirectory, "remote-jobs");
         Directory.CreateDirectory(jobDirectory);
@@ -209,7 +228,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 return RemoteExecutionResult.Failed("无法启动 Windows PowerShell。");
             }
 
-            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var outputTask = ReadPowerShellOutputAsync(process.StandardOutput, progressCallback);
             var errorTask = process.StandardError.ReadToEndAsync();
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(timeout);
@@ -249,6 +268,26 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         {
             File.Delete(payloadPath);
         }
+    }
+
+    private static async Task<string> ReadPowerShellOutputAsync(
+        StreamReader reader,
+        Func<string, Task>? progressCallback)
+    {
+        var output = new StringBuilder();
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            if (line.StartsWith(ProgressPrefix, StringComparison.Ordinal))
+            {
+                if (progressCallback is not null)
+                {
+                    await progressCallback(line[ProgressPrefix.Length..]);
+                }
+                continue;
+            }
+            output.AppendLine(line);
+        }
+        return output.ToString();
     }
 
     private static RemoteExecutionResult? ParseResult(string output)

@@ -397,16 +397,18 @@ app.MapGet("/api/tasks", async (PortalStateStore store) =>
             task.Id,
             ServerName = state.Servers.FirstOrDefault(server => server.Id == task.ServerId)?.Name ?? "已删除的 Server",
             task.AppName,
+            task.SubmittedBy,
             task.Status,
             task.CreatedAt,
             FinishedAt = task.FinishedAt,
             ExitCode = task.ExitCode,
-            Error = task.Error
+            Error = task.Error,
+            task.Logs
         }).ToList());
     return Results.Json(tasks);
 });
 
-app.MapPost("/api/install-tasks", async (InstallTaskRequest request, PortalStateStore store) =>
+app.MapPost("/api/install-tasks", async (InstallTaskRequest request, HttpContext context, PortalStateStore store) =>
 {
     var values = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -444,8 +446,10 @@ app.MapPost("/api/install-tasks", async (InstallTaskRequest request, PortalState
             ServerId = server.Id,
             AppId = installer.Id,
             AppName = installer.Name,
+            SubmittedBy = context.User.Identity?.Name ?? "未知用户",
             Status = "queued",
             CreatedAt = UtcNow(),
+            Logs = [new TaskLogEntry(UtcNow(), "任务已提交，等待后台执行。")],
             Values = values
         };
         state.Tasks.Add(task);

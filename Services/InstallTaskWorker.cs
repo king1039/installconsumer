@@ -33,7 +33,8 @@ public sealed class InstallTaskWorker(
                         work.TaskId,
                         work.PackagePath,
                         work.Arguments,
-                        stoppingToken);
+                        stoppingToken,
+                        message => AddProgressAsync(work.TaskId, message));
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -109,6 +110,7 @@ public sealed class InstallTaskWorker(
             task.Status = "running";
             task.StartedAt = UtcNow();
             task.Values = null;
+            AddLog(task, "后台执行器已领取任务。");
             return new InstallWorkItem(task.Id, server.Id, server.Name, packagePath, arguments);
         });
     }
@@ -125,6 +127,9 @@ public sealed class InstallTaskWorker(
                 ? error[..Math.Min(error.Length, 500)]
                 : null;
             task.Values = null;
+            AddLog(task, result.Success
+                ? $"安装完成，退出代码：{result.ExitCode?.ToString() ?? "无"}。"
+                : "安装失败，请查看任务结果中的错误信息。");
 
             var server = state.Servers.FirstOrDefault(item => item.Id == work.ServerId);
             if (server is not null)
@@ -137,12 +142,29 @@ public sealed class InstallTaskWorker(
             return true;
         });
 
+    private Task<bool> AddProgressAsync(string taskId, string message) =>
+        store.MutateAsync(state =>
+        {
+            var task = state.Tasks.FirstOrDefault(item => item.Id == taskId && item.Status == "running");
+            if (task is null) return false;
+            AddLog(task, message);
+            return true;
+        });
+
     private static void FailQueuedTask(TaskRecord task, string error)
     {
         task.Status = "failed";
         task.FinishedAt = UtcNow();
         task.Error = error;
         task.Values = null;
+        AddLog(task, $"任务未能启动：{error}");
+    }
+
+    private static void AddLog(TaskRecord task, string message)
+    {
+        task.Logs ??= [];
+        task.Logs.Add(new TaskLogEntry(UtcNow(), message));
+        if (task.Logs.Count > 200) task.Logs.RemoveAt(0);
     }
 
     private static string UtcNow() => DateTimeOffset.UtcNow.ToString("O");
