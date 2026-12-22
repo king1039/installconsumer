@@ -1,28 +1,49 @@
 (() => {
   const fields = ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"];
-  const state = { servers: [], apps: [], tasks: [], newServerConfig: null, toastTimer: null };
+  const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, newServerConfig: null, toastTimer: null, refreshTimer: null };
   const byId = (id) => document.getElementById(id);
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]);
 
-  function showToast(message, isError = false) {
+  function showToast(message) {
     const toast = byId("toast");
     toast.textContent = message;
-    toast.className = `toast show${isError ? " error" : ""}`;
+    toast.className = "toast show";
     clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => { toast.className = "toast"; }, 3200);
   }
 
+  function showError(error) {
+    byId("error-panel-message").textContent = error instanceof Error ? error.message : String(error);
+    byId("error-panel").hidden = false;
+  }
+
   async function api(url, options = {}) {
-    const response = await fetch(url, options);
-    if (response.status === 401) {
-      throw new Error("IIS Windows 身份验证失败，请检查 IIS 站点认证和授权设置。");
+    const method = (options.method || "GET").toUpperCase();
+    const requestUrl = new URL(url, window.location.href).href;
+    let response;
+    try {
+      response = await fetch(url, options);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`${method} ${requestUrl}\n网络请求失败：${detail}`);
     }
     if (!response.ok) {
-      let message = `请求失败 (${response.status})`;
-      try { message = (await response.json()).error || message; } catch {}
-      throw new Error(message);
+      let detail = "";
+      const body = await response.text();
+      if (body) {
+        try {
+          detail = JSON.parse(body).error || body;
+        } catch {
+          detail = body;
+        }
+      }
+      const responseLabel = `HTTP ${response.status} ${response.statusText}`.trim();
+      const message = detail ? `${responseLabel}: ${detail}` : responseLabel;
+      const error = new Error(`${method} ${requestUrl}\n${message}`);
+      error.status = response.status;
+      throw error;
     }
     return response.status === 204 ? null : response.json();
   }
@@ -75,10 +96,6 @@
         return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${online ? "代理在线" : "等待代理连接"}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-server="${escapeHtml(server.id)}" title="删除 Server">×</button></div></div>`;
       }).join("");
     }
-    byId("server-status").innerHTML = state.servers.length ? state.servers.map((server) => {
-      const online = server.lastSeenAt && Date.now() - new Date(server.lastSeenAt).getTime() < 20000;
-      return `<div class="server-line"><div><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${online ? `最近连接 ${dateLabel(server.lastSeenAt)}` : "等待代理连接"}</small></div><span class="${online ? "online" : "offline"}">${online ? "● 在线" : "○ 离线"}</span></div>`;
-    }).join("") : '<div class="empty-state compact">添加服务器并安装代理后，状态将在此显示。</div>';
   }
 
   function renderApps() {
@@ -108,20 +125,143 @@
     renderTasks();
   }
 
+  async function refreshUsers() {
+    state.users = await api("/api/users");
+    byId("users-list").innerHTML = state.users.length ? state.users.map((user) => {
+      const isCurrentUser = user.id === state.currentUser.id;
+      const role = user.isAdmin ? "管理员" : "普通用户";
+      const deleteButton = isCurrentUser
+        ? '<button class="icon-button" disabled title="不能删除当前登录账号">×</button>'
+        : `<button class="icon-button delete-button" data-delete-user="${escapeHtml(user.id)}" title="删除用户">×</button>`;
+      return `<div class="config-row"><div class="config-row-main"><strong>${escapeHtml(user.username)}${isCurrentUser ? "（当前账号）" : ""}</strong><small>${role} · ${dateLabel(user.createdAt)}</small></div><div class="row-actions">${deleteButton}</div></div>`;
+    }).join("") : '<div class="empty-state">暂无用户</div>';
+  }
+
+  function showLogin() {
+    byId("app-shell").classList.add("hidden");
+    byId("login-screen").classList.remove("hidden");
+    byId("login-form").elements.username.focus();
+  }
+
+  function showApplication() {
+    byId("login-screen").classList.add("hidden");
+    byId("app-shell").classList.remove("hidden");
+    byId("profile-name").textContent = state.currentUser.username;
+    byId("profile-avatar").textContent = state.currentUser.username.slice(0, 1).toUpperCase();
+    byId("sidebar-user").textContent = state.currentUser.username;
+    byId("users-nav").classList.toggle("hidden", !state.currentUser.isAdmin);
+    byId("error-panel").hidden = true;
+  }
+
+  async function enterApplication(user) {
+    state.currentUser = user;
+    showApplication();
+    await refresh();
+    if (user.isAdmin) await refreshUsers();
+    if (state.refreshTimer) clearInterval(state.refreshTimer);
+    state.refreshTimer = setInterval(() => runWithToast(refresh), 5000);
+  }
+
   async function runWithToast(work) {
     try { await work(); } catch (error) {
-      showToast(error.message, true);
+      if (error.status === 401 && state.currentUser) {
+        state.currentUser = null;
+        if (state.refreshTimer) clearInterval(state.refreshTimer);
+        showLogin();
+      }
+      showError(error);
     }
   }
+
+  byId("login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const values = new FormData(form);
+    try {
+      const user = await api("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          username: values.get("username"),
+          password: values.get("password"),
+        }),
+      });
+      form.reset();
+      await enterApplication(user);
+      showToast(`已登录：${user.username}`);
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  byId("logout-button").addEventListener("click", async () => {
+    await runWithToast(async () => {
+      await api("/api/auth/logout", { method: "POST" });
+      state.currentUser = null;
+      if (state.refreshTimer) clearInterval(state.refreshTimer);
+      showLogin();
+    });
+  });
 
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item === button));
-      const configure = button.dataset.page === "configure";
-      byId("operate-page").classList.toggle("hidden", configure);
-      byId("configure-page").classList.toggle("hidden", !configure);
-      byId("breadcrumb").textContent = configure ? "配置管理" : "安装操作";
+      const selectedPage = `${button.dataset.page}-page`;
+      document.querySelectorAll(".page").forEach((page) => page.classList.toggle("hidden", page.id !== selectedPage));
+      byId("breadcrumb").textContent = button.dataset.title;
+      if (button.dataset.page === "users") runWithToast(refreshUsers);
     });
+  });
+
+  byId("user-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const values = new FormData(form);
+    await runWithToast(async () => {
+      await api("/api/users", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          username: values.get("username"),
+          password: values.get("password"),
+        }),
+      });
+      form.reset();
+      await refreshUsers();
+      showToast("用户已添加");
+    });
+    button.disabled = false;
+  });
+
+  byId("password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const values = new FormData(form);
+    if (values.get("newPassword") !== values.get("confirmPassword")) {
+      showError(new Error("两次输入的新密码不一致。"));
+      return;
+    }
+    button.disabled = true;
+    await runWithToast(async () => {
+      await api("/api/auth/password", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: values.get("currentPassword"),
+          newPassword: values.get("newPassword"),
+        }),
+      });
+      form.reset();
+      showToast("密码已修改");
+    });
+    button.disabled = false;
   });
 
   byId("serverId").addEventListener("change", (event) => updateRecentInputs(event.target.value));
@@ -183,6 +323,9 @@
     byId("server-modal").classList.add("hidden");
     state.newServerConfig = null;
   });
+  byId("dismiss-error").addEventListener("click", () => {
+    byId("error-panel").hidden = true;
+  });
 
   byId("exe-file").addEventListener("change", (event) => {
     byId("file-name").textContent = event.target.files[0]?.name || "选择或拖放 EXE 文件";
@@ -219,6 +362,7 @@
   document.addEventListener("click", (event) => {
     const deleteServer = event.target.closest("[data-delete-server]");
     const deleteApp = event.target.closest("[data-delete-app]");
+    const deleteUser = event.target.closest("[data-delete-user]");
     if (deleteServer) runWithToast(async () => {
       if (!confirm("确定删除此 Server？已排队或执行中的任务会阻止删除。")) return;
       await api(`/api/servers/${encodeURIComponent(deleteServer.dataset.deleteServer)}`, { method: "DELETE" });
@@ -231,8 +375,22 @@
       await refresh();
       showToast("安装包已删除");
     });
+    if (deleteUser) runWithToast(async () => {
+      if (!confirm("确定删除此用户？该用户将无法继续登录。")) return;
+      await api(`/api/users/${encodeURIComponent(deleteUser.dataset.deleteUser)}`, { method: "DELETE" });
+      await refreshUsers();
+      showToast("用户已删除");
+    });
   });
 
-  runWithToast(refresh);
-  setInterval(() => runWithToast(refresh), 5000);
+  async function initialize() {
+    try {
+      await enterApplication(await api("/api/auth/me"));
+    } catch (error) {
+      showLogin();
+      if (error.status !== 401) showError(error);
+    }
+  }
+
+  initialize();
 })();

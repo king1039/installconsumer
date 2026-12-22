@@ -8,25 +8,42 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="shell">
+    <main id="login-screen" class="login-screen">
+      <section class="login-card">
+        <span class="brand-mark">IC</span>
+        <div class="eyebrow">INSTALLCONSUMER</div>
+        <h1>欢迎登录</h1>
+        <p>登录应用部署中心以继续操作。</p>
+        <form id="login-form">
+          <label class="field"><span class="field-label">账号</span><input name="username" autocomplete="username" required autofocus></label>
+          <label class="field"><span class="field-label">密码</span><input name="password" type="password" autocomplete="current-password" required></label>
+          <button class="primary-button" type="submit">登录</button>
+        </form>
+        <small class="login-help">初始账号：admin / 123456。首次登录后请立即修改密码。</small>
+      </section>
+    </main>
+
+    <div id="app-shell" class="shell hidden">
       <aside class="sidebar">
         <a class="brand" href="/" aria-label="InstallConsumer 首页">
           <span class="brand-mark">IC</span>
           <span><strong>InstallConsumer</strong><small>应用部署中心</small></span>
         </a>
         <div class="nav-label">工作区</div>
-        <button class="nav-item active" data-page="operate"><span class="nav-icon">↗</span>安装操作</button>
-        <button class="nav-item" data-page="configure"><span class="nav-icon">⚙</span>配置管理</button>
+        <button class="nav-item active" data-page="operate" data-title="安装操作"><span class="nav-icon">↗</span>安装操作</button>
+        <button class="nav-item" data-page="configure" data-title="配置管理"><span class="nav-icon">⚙</span>配置管理</button>
+        <button id="users-nav" class="nav-item hidden" data-page="users" data-title="用户管理"><span class="nav-icon">♙</span>用户管理</button>
+        <button class="nav-item" data-page="password" data-title="修改密码"><span class="nav-icon">⌑</span>修改密码</button>
         <div class="sidebar-bottom">
           <span class="status-dot"></span>
-          <span>Windows 身份验证</span>
+          <span id="sidebar-user">当前用户</span>
         </div>
       </aside>
 
       <main class="main">
         <header class="topbar">
           <div class="breadcrumbs">工作区 <span>/</span> <strong id="breadcrumb">安装操作</strong></div>
-          <div class="profile"><span class="profile-avatar">A</span><span>管理员</span></div>
+          <div class="profile"><span id="profile-avatar" class="profile-avatar">A</span><span id="profile-name">管理员</span><button id="logout-button" class="logout" type="button" title="退出登录">退出</button></div>
         </header>
 
         <section id="operate-page" class="page">
@@ -54,16 +71,6 @@
                 <div class="form-footer"><span class="footer-note">请确认 Server 在线且已配置对应安装包参数模板。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
               </form>
             </section>
-
-            <aside class="right-column">
-              <section class="card status-card">
-                <div class="card-heading"><div><h2>目标服务器</h2><p>代理连接状态</p></div><span class="live-pill"><i></i> 实时</span></div>
-                <div id="server-status" class="server-status"><div class="empty-state compact">添加服务器并安装代理后，状态将在此显示。</div></div>
-              </section>
-              <section class="card tip-card">
-                <div class="tip-icon">✦</div><div><h3>安装小贴士</h3><p>每个 EXE 的静默安装参数都不同。请在「配置管理」中按厂商文档设置参数模板，使用 <code>{brokerUrl}</code> 等字段占位符。</p></div>
-              </section>
-            </aside>
           </div>
           <section class="card tasks-card">
             <div class="card-heading"><div><h2>最近安装任务</h2><p>最近提交的任务及执行结果</p></div><span class="task-count" id="task-count">0 个任务</span></div>
@@ -93,6 +100,35 @@
           </div>
           <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。安装参数模板须根据对应 EXE 的厂商文档验证；卸载或删除前请确认没有待执行任务。</p></div>
         </section>
+
+        <section id="users-page" class="page hidden">
+          <div class="page-heading">
+            <div><div class="eyebrow">ACCOUNT MANAGEMENT</div><h1>用户管理</h1><p>创建普通用户或删除不再使用的账号。</p></div>
+          </div>
+          <section class="card config-card account-card">
+            <div class="card-heading"><div><h2>添加用户</h2><p>新账号默认没有用户管理权限</p></div></div>
+            <form id="user-form" class="inline-form">
+              <label class="field"><span class="field-label">用户名</span><input name="username" minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]+" autocomplete="off" required></label>
+              <label class="field"><span class="field-label">初始密码</span><input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+              <button class="primary-button" type="submit">＋ 添加用户</button>
+            </form>
+            <div id="users-list" class="list-stack"><div class="empty-state">正在加载用户</div></div>
+          </section>
+        </section>
+
+        <section id="password-page" class="page hidden">
+          <div class="page-heading">
+            <div><div class="eyebrow">ACCOUNT SECURITY</div><h1>修改密码</h1><p>只能修改当前登录账号的密码。</p></div>
+          </div>
+          <section class="card config-card account-card password-card">
+            <form id="password-form">
+              <label class="field"><span class="field-label">当前密码</span><input name="currentPassword" type="password" autocomplete="current-password" required></label>
+              <label class="field"><span class="field-label">新密码（至少 8 个字符）</span><input name="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+              <label class="field"><span class="field-label">确认新密码</span><input name="confirmPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+              <button class="primary-button" type="submit">保存新密码</button>
+            </form>
+          </section>
+        </section>
       </main>
     </div>
 
@@ -100,6 +136,11 @@
       <div class="modal-card"><span class="success-mark">✓</span><div class="eyebrow">SERVER ADDED</div><h2>Server 已添加</h2><p>下载专属代理配置，并在目标 Windows Server 上安装代理。令牌只在此处提供一次，请妥善保管。</p><button id="download-agent-config" class="primary-button">↓ 下载代理配置</button><button id="close-server-modal" class="text-button">完成</button></div>
     </div>
     <div id="toast" class="toast" role="status"></div>
+    <div id="error-panel" class="error-panel" role="alert" aria-live="assertive" hidden>
+      <strong>错误信息</strong>
+      <pre id="error-panel-message"></pre>
+      <button id="dismiss-error" type="button" aria-label="关闭错误信息">关闭</button>
+    </div>
     <script src="/app.js" defer></script>
   </body>
 </html>

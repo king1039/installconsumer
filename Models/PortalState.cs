@@ -5,6 +5,18 @@ public sealed class PortalState
     public List<ServerRecord> Servers { get; set; } = [];
     public List<AppRecord> Apps { get; set; } = [];
     public List<TaskRecord> Tasks { get; set; } = [];
+    public List<UserRecord> Users { get; set; } = [];
+}
+
+public sealed class UserRecord
+{
+    public string Id { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string PasswordSalt { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public string SecurityStamp { get; set; } = "";
+    public bool IsAdmin { get; set; }
+    public string CreatedAt { get; set; } = "";
 }
 
 public sealed class ServerRecord
@@ -41,6 +53,9 @@ public sealed class TaskRecord
 }
 
 public sealed record CreateServerRequest(string? Name);
+public sealed record LoginRequest(string? Username, string? Password);
+public sealed record CreateUserRequest(string? Username, string? Password);
+public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 public sealed record InstallTaskRequest(
     string? ServerId,
     string? AppId,

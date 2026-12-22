@@ -35,10 +35,27 @@ public sealed class PortalStateStore
         await _gate.WaitAsync();
         try
         {
-            if (!File.Exists(_statePath))
+            var stateExists = File.Exists(_statePath);
+            var state = stateExists
+                ? await ReadStateUnlockedAsync()
+                : new PortalState();
+            var shouldWrite = !stateExists;
+            if (state.Users.Count == 0)
             {
-                await WriteStateUnlockedAsync(new PortalState());
+                var (salt, hash) = PasswordCredentials.Create("123456");
+                state.Users.Add(new UserRecord
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Username = "admin",
+                    PasswordSalt = salt,
+                    PasswordHash = hash,
+                    SecurityStamp = Guid.NewGuid().ToString(),
+                    IsAdmin = true,
+                    CreatedAt = DateTimeOffset.UtcNow.ToString("O")
+                });
+                shouldWrite = true;
             }
+            if (shouldWrite) await WriteStateUnlockedAsync(state);
         }
         finally
         {

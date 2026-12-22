@@ -1,7 +1,11 @@
 using System.Security.Cryptography;
+using System.Security.Claims;
 using System.Text;
 using InstallConsumer.Models;
 using InstallConsumer.Services;
+using InstallConsumer.Endpoints;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Diagnostics;
 
@@ -31,6 +35,44 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = maxRequestBytes);
 builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = maxRequestBytes);
 builder.Services.AddSingleton<PortalStateStore>();
+builder.Services
+    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "InstallConsumer.Auth";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return context.Response.WriteAsJsonAsync(new { error = "请先登录。" });
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return context.Response.WriteAsJsonAsync(new { error = "当前账号没有此操作权限。" });
+        };
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            if (!context.HttpContext.Request.Path.StartsWithSegments("/api")) return;
+            var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var stamp = context.Principal?.FindFirst("security_stamp")?.Value;
+            var store = context.HttpContext.RequestServices.GetRequiredService<PortalStateStore>();
+            var valid = await store.ReadAsync(state => state.Users.Any(user =>
+                user.Id == userId && user.SecurityStamp == stamp));
+            if (!valid)
+            {
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            }
+        };
+    });
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 var stateStore = app.Services.GetRequiredService<PortalStateStore>();
@@ -46,31 +88,39 @@ if (!app.Environment.IsDevelopment())
         await context.Response.WriteAsJsonAsync(new { error = "服务器处理请求失败。" });
     }));
     app.UseHsts();
+    app.UseHttpsRedirection();
 }
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseAuthentication();
+app.UseAuthorization();
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api") &&
         !context.Request.Path.StartsWithSegments("/api/agent"))
     {
-        var identity = context.User.Identity;
-        var user = identity?.IsAuthenticated == true ? identity.Name : null;
-        if (string.IsNullOrWhiteSpace(user) && app.Environment.IsDevelopment())
+        if (!context.Request.Path.StartsWithSegments("/api/auth/login"))
         {
-            user = context.Request.Headers["X-Authenticated-User"].FirstOrDefault()?.Trim();
+            if (context.User.Identity?.IsAuthenticated != true)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new { error = "请先登录。" });
+                return;
+            }
+            if (context.Request.Path.StartsWithSegments("/api/users") && !context.User.IsInRole("admin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { error = "当前账号没有用户管理权限。" });
+                return;
+            }
+            context.Items["authenticatedUser"] = context.User.Identity.Name;
         }
-        if (string.IsNullOrWhiteSpace(user))
-        {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await context.Response.WriteAsJsonAsync(new { error = "请通过启用 Windows 身份验证的 IIS 访问管理 API。" });
-            return;
-        }
-        context.Items["authenticatedUser"] = user;
     }
     await next();
 });
+
+app.MapAccountEndpoints();
 
 app.MapGet("/api/status", (HttpContext context) =>
     Results.Json(new { ok = true, user = context.Items["authenticatedUser"] }));
