@@ -1,5 +1,4 @@
 (() => {
-  const tokenKey = "installconsumer.adminToken";
   const fields = ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"];
   const state = { servers: [], apps: [], tasks: [], newServerConfig: null, toastTimer: null };
   const byId = (id) => document.getElementById(id);
@@ -16,12 +15,9 @@
   }
 
   async function api(url, options = {}) {
-    const headers = { "x-admin-token": sessionStorage.getItem(tokenKey) || "", ...(options.headers || {}) };
-    const response = await fetch(url, { ...options, headers });
+    const response = await fetch(url, options);
     if (response.status === 401) {
-      sessionStorage.removeItem(tokenKey);
-      byId("auth-modal").classList.remove("hidden");
-      throw new Error("管理员令牌无效，请重新登录。");
+      throw new Error("IIS Windows 身份验证失败，请检查 IIS 站点认证和授权设置。");
     }
     if (!response.ok) {
       let message = `请求失败 (${response.status})`;
@@ -114,7 +110,7 @@
 
   async function runWithToast(work) {
     try { await work(); } catch (error) {
-      if (error.message !== "管理员令牌无效，请重新登录。") showToast(error.message, true);
+      showToast(error.message, true);
     }
   }
 
@@ -237,37 +233,6 @@
     });
   });
 
-  byId("auth-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const token = byId("admin-token").value;
-    sessionStorage.setItem(tokenKey, token);
-    try {
-      await api("/api/status");
-      byId("auth-error").textContent = "";
-      byId("admin-token").value = "";
-      byId("auth-modal").classList.add("hidden");
-      await refresh();
-    } catch (error) {
-      byId("auth-error").textContent = error.message;
-    }
-  });
-  byId("logout").addEventListener("click", () => {
-    sessionStorage.removeItem(tokenKey);
-    byId("auth-modal").classList.remove("hidden");
-    byId("admin-token").focus();
-  });
-
-  if (sessionStorage.getItem(tokenKey)) {
-    runWithToast(async () => {
-      await api("/api/status");
-      byId("auth-modal").classList.add("hidden");
-      await refresh();
-    });
-  } else {
-    byId("auth-modal").classList.remove("hidden");
-  }
-  setInterval(() => {
-    if (!byId("auth-modal").classList.contains("hidden")) return;
-    runWithToast(refresh);
-  }, 5000);
+  runWithToast(refresh);
+  setInterval(() => runWithToast(refresh), 5000);
 })();

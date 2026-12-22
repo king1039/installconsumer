@@ -7,7 +7,7 @@ IIS-hosted Chinese-language portal for managing target Windows servers, uploadin
 - IIS terminates HTTPS and reverse-proxies requests to the Node.js portal at `127.0.0.1:3000`.
 - The portal stores uploaded installers and task state under `DATA_DIR`.
 - Each target server runs an authenticated Windows service. It polls the portal, downloads tasks assigned to its server ID, and starts the chosen installer directly (no command shell).
-- Administrator API requests require `X-Admin-Token`. Agent tokens are unique per server and stored as SHA-256 hashes by the portal.
+- IIS Windows Authentication protects the portal and management API. The proxy forwards the authenticated Windows account in `X-Authenticated-User`; agent routes use their per-server bearer token instead.
 - Queued task inputs, including passwords, are stored as plaintext in portal state until an agent claims the task. They are removed from the task record when claimed. Restrict access to `DATA_DIR`; completed task records do not retain inputs.
 
 Installer argument syntax varies by product. The administrator must configure each EXE's arguments from its vendor documentation. Enter one argument per line and use placeholders such as `{brokerUrl}`, `{username}`, or `{password}`. These argument strings are passed directly to the installer without shell expansion. Installers may expose command-line arguments (including passwords) in process listings to local administrators; use only trusted installers and follow the vendor's credential-handling guidance.
@@ -21,14 +21,14 @@ Installer argument syntax varies by product. The administrator must configure ea
 ## Configure the portal
 
 1. Install Node dependencies: `npm ci`.
-2. Set the following machine environment variable for the portal service:
-   - `ADMIN_TOKEN`: a unique random administrator secret of at least 24 characters. Generate with Node: `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
-   - Optional `PORT` (default `3000`), `DATA_DIR` (default `.\data`), and `MAX_UPLOAD_BYTES` (default 512 MiB). If you change the upload limit, update the IIS request-filtering limit in `web.config` to match.
+2. Optionally set machine environment variables `PORT` (default `3000`), `DATA_DIR` (default `.\data`), and `MAX_UPLOAD_BYTES` (default 512 MiB). If you change the upload limit, update the IIS request-filtering limit in `web.config` to match.
 3. Optionally configure a dedicated Windows service identity by setting `WEB_SERVICE_ACCOUNT`, `WEB_SERVICE_PASSWORD`, and optionally `WEB_SERVICE_DOMAIN` in the installation shell. If unset, the portal service runs as Local System. Start the portal service from an elevated terminal: `npm run install:web-service`.
-4. Create an IIS site pointing to this folder, install URL Rewrite and ARR, enable ARR proxying, and bind the site to HTTPS. The included `web.config` proxies the site to the local Node service.
-5. Grant the portal service account modify access to `DATA_DIR`. Protect this directory: it contains uploaded EXEs and queued task inputs in plaintext.
+4. Install IIS Windows Authentication and URL Authorization features. At the IIS server level, open URL Rewrite **View Server Variables** and allow `HTTP_X_AUTHENTICATED_USER`.
+5. Create an IIS site pointing to this folder, install URL Rewrite and ARR, enable ARR proxying, and bind the site to HTTPS. The included `web.config` proxies the site to the local Node service, enables Windows Authentication for the portal, and leaves `/api/agent` anonymous for agent-token authentication.
+6. In IIS Authentication, enable Windows Authentication and disable Anonymous Authentication for the site. In Authorization Rules, allow only the Windows/domain group that should manage installations. Keep `/api/agent` available to anonymous requests; the agent API validates its per-server bearer token.
+7. Grant the portal service account modify access to `DATA_DIR`. Protect this directory: it contains uploaded EXEs and queued task inputs in plaintext.
 
-Do not expose the portal directly on the network through port 3000. Keep it loopback-only behind IIS, require HTTPS, and restrict administrator-token access.
+Do not expose the portal directly on the network through port 3000. Keep it loopback-only behind IIS, require HTTPS, and restrict IIS authorization to the intended Windows/domain group.
 
 ## Add a target server
 
@@ -49,5 +49,5 @@ The portal cannot infer installer flags, detect product-specific success conditi
 
 ## Development and checks
 
-- `npm start` starts the portal on `http://127.0.0.1:3000`; set the required environment variables first.
+- `npm start` starts the portal on `http://127.0.0.1:3000`; configure `DATA_DIR` first if needed. Management API requests require the `X-Authenticated-User` header normally supplied by IIS.
 - `npm test` runs the focused agent argument/configuration tests.

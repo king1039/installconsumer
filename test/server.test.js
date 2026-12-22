@@ -1,13 +1,10 @@
 const assert = require("node:assert/strict");
-const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { after, before, test } = require("node:test");
 
 const temporaryDirectory = require("node:fs").mkdtempSync(path.join(os.tmpdir(), "installconsumer-test-"));
-const adminToken = "test-admin-token-" + crypto.randomBytes(24).toString("hex");
-process.env.ADMIN_TOKEN = adminToken;
 process.env.DATA_DIR = temporaryDirectory;
 process.env.PORT = "0";
 
@@ -27,32 +24,33 @@ after(async () => {
   await fs.rm(temporaryDirectory, { recursive: true, force: true });
 });
 
-function adminHeaders(extra = {}) {
-  return { "x-admin-token": adminToken, ...extra };
+function iisHeaders(extra = {}) {
+  return { "x-authenticated-user": "TEST\\operator", ...extra };
 }
 
 test("administer servers, upload an installer, and dispatch a task", async () => {
+  assert.equal((await fetch(`${baseUrl}/api/servers`)).status, 401);
   const [serverResponse, secondServerResponse] = await Promise.all([
     fetch(`${baseUrl}/api/servers`, {
       method: "POST",
-      headers: adminHeaders({ "content-type": "application/json" }),
+      headers: iisHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ name: "target-01" }),
     }),
     fetch(`${baseUrl}/api/servers`, {
       method: "POST",
-      headers: adminHeaders({ "content-type": "application/json" }),
+      headers: iisHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ name: "target-02" }),
     }),
   ]);
   assert.equal(serverResponse.status, 201);
   assert.equal(secondServerResponse.status, 201);
   const { server, agentToken } = await serverResponse.json();
-  const listedServers = await fetch(`${baseUrl}/api/servers`, { headers: adminHeaders() }).then((response) => response.json());
+  const listedServers = await fetch(`${baseUrl}/api/servers`, { headers: iisHeaders() }).then((response) => response.json());
   assert.equal(listedServers.length, 2);
   assert.equal("tokenHash" in listedServers[0], false);
   assert.equal((await fetch(`${baseUrl}/api/servers`, {
     method: "POST",
-    headers: adminHeaders({ "content-type": "application/json" }),
+    headers: iisHeaders({ "content-type": "application/json" }),
     body: JSON.stringify({ name: "TARGET-01" }),
   })).status, 409);
 
@@ -61,7 +59,7 @@ test("administer servers, upload an installer, and dispatch a task", async () =>
   form.append("argsTemplate", "--name\n{installName}\n--password\n{password}");
   const uploadResponse = await fetch(`${baseUrl}/api/apps`, {
     method: "POST",
-    headers: adminHeaders(),
+    headers: iisHeaders(),
     body: form,
   });
   assert.equal(uploadResponse.status, 201);
@@ -71,7 +69,7 @@ test("administer servers, upload an installer, and dispatch a task", async () =>
   const password = "do-not-store-in-plaintext-9283";
   const taskResponse = await fetch(`${baseUrl}/api/install-tasks`, {
     method: "POST",
-    headers: adminHeaders({ "content-type": "application/json" }),
+    headers: iisHeaders({ "content-type": "application/json" }),
     body: JSON.stringify({
       serverId: server.id,
       appId: installer.id,
@@ -100,12 +98,12 @@ test("administer servers, upload an installer, and dispatch a task", async () =>
     method: "POST",
     headers: agentHeaders,
   })).status, 204);
-  const activeServer = await fetch(`${baseUrl}/api/servers`, { headers: adminHeaders() }).then((response) => response.json());
+  const activeServer = await fetch(`${baseUrl}/api/servers`, { headers: iisHeaders() }).then((response) => response.json());
   assert.ok(activeServer.find((item) => item.id === server.id).lastSeenAt);
 
   const blockedDelete = await fetch(`${baseUrl}/api/apps/${installer.id}`, {
     method: "DELETE",
-    headers: adminHeaders(),
+    headers: iisHeaders(),
   });
   assert.equal(blockedDelete.status, 409);
 
@@ -118,7 +116,7 @@ test("administer servers, upload an installer, and dispatch a task", async () =>
   const completedState = await fs.readFile(path.join(temporaryDirectory, "state.json"), "utf8");
   assert.equal(completedState.includes(password), false);
 
-  assert.equal((await fetch(`${baseUrl}/api/apps/${installer.id}`, { method: "DELETE", headers: adminHeaders() })).status, 204);
-  assert.equal((await fetch(`${baseUrl}/api/servers/${server.id}`, { method: "DELETE", headers: adminHeaders() })).status, 204);
+  assert.equal((await fetch(`${baseUrl}/api/apps/${installer.id}`, { method: "DELETE", headers: iisHeaders() })).status, 204);
+  assert.equal((await fetch(`${baseUrl}/api/servers/${server.id}`, { method: "DELETE", headers: iisHeaders() })).status, 204);
   assert.equal((await fetch(`${baseUrl}/api/agent/tasks/next`, { headers: { "x-agent-id": server.id, authorization: "Bearer invalid" } })).status, 401);
 });

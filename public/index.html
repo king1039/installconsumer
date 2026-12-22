@@ -19,8 +19,7 @@
         <button class="nav-item" data-page="configure"><span class="nav-icon">⚙</span>配置管理</button>
         <div class="sidebar-bottom">
           <span class="status-dot"></span>
-          <span>管理员验证已启用</span>
-          <button id="logout" class="logout" title="退出">↪</button>
+          <span>Windows 身份验证</span>
         </div>
       </aside>
 
@@ -95,15 +94,6 @@
           <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。安装参数模板须根据对应 EXE 的厂商文档验证；卸载或删除前请确认没有待执行任务。</p></div>
         </section>
       </main>
-    </div>
-
-    <div id="auth-modal" class="modal">
-      <form id="auth-form" class="modal-card">
-        <span class="brand-mark">IC</span><div class="eyebrow">SECURE ACCESS</div><h2>管理员验证</h2><p>输入部署时配置的管理员访问令牌。</p>
-        <label class="field"><span class="field-label">管理员令牌</span><input id="admin-token" type="password" autocomplete="current-password" required></label>
-        <div id="auth-error" class="inline-error"></div>
-        <button class="primary-button" type="submit">安全登录</button>
-      </form>
     </div>
 
     <div id="server-modal" class="modal hidden">

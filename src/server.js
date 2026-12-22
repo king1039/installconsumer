@@ -9,7 +9,6 @@ const port = Number(process.env.PORT || 3000);
 const dataDirectory = path.resolve(process.env.DATA_DIR || path.join(__dirname, "..", "data"));
 const uploadDirectory = path.join(dataDirectory, "uploads");
 const statePath = path.join(dataDirectory, "state.json");
-const adminToken = process.env.ADMIN_TOKEN || "";
 const maxUploadBytes = Number(process.env.MAX_UPLOAD_BYTES || 536870912);
 const fields = [
   "installName",
@@ -23,9 +22,6 @@ const fields = [
 ];
 const allowedPlaceholders = new Set(fields.map((field) => `{${field}}`));
 
-if (adminToken.length < 24) {
-  throw new Error("Set ADMIN_TOKEN to a random secret of at least 24 characters.");
-}
 if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 1) {
   throw new Error("MAX_UPLOAD_BYTES must be a positive integer.");
 }
@@ -87,14 +83,6 @@ function safeEqual(left, right) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function requireAdmin(req, res, next) {
-  const token = req.get("x-admin-token") || "";
-  if (!safeEqual(token, adminToken)) {
-    return res.status(401).json({ error: "需要有效的管理员令牌。" });
-  }
-  next();
-}
-
 function tokenHash(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
@@ -111,6 +99,16 @@ async function authenticateAgent(req, res, next) {
   next();
 }
 
+app.use("/api", (req, res, next) => {
+  if (req.path.startsWith("/agent/")) return next();
+  const authenticatedUser = (req.get("x-authenticated-user") || "").trim();
+  if (!authenticatedUser) {
+    return res.status(401).json({ error: "请通过启用 Windows 身份验证的 IIS 访问管理 API。" });
+  }
+  req.authenticatedUser = authenticatedUser;
+  next();
+});
+
 function validText(value, maxLength = 512) {
   return typeof value === "string" && value.length <= maxLength;
 }
@@ -126,16 +124,16 @@ function publicServer(server) {
   return safeServer;
 }
 
-app.get("/api/status", requireAdmin, async (_req, res) => {
-  res.json({ ok: true });
+app.get("/api/status", async (req, res) => {
+  res.json({ ok: true, user: req.authenticatedUser });
 });
 
-app.get("/api/servers", requireAdmin, async (_req, res) => {
+app.get("/api/servers", async (_req, res) => {
   const state = await readState();
   res.json(state.servers.map(publicServer));
 });
 
-app.post("/api/servers", requireAdmin, async (req, res) => {
+app.post("/api/servers", async (req, res) => {
   const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
   if (!name || name.length > 100) {
     return res.status(400).json({ error: "Server 名称必填，且不能超过 100 个字符。" });
@@ -159,7 +157,7 @@ app.post("/api/servers", requireAdmin, async (req, res) => {
   res.status(201).json(result);
 });
 
-app.delete("/api/servers/:id", requireAdmin, async (req, res) => {
+app.delete("/api/servers/:id", async (req, res) => {
   const result = await mutateState((state) => {
     const server = state.servers.find((item) => item.id === req.params.id);
     if (!server) return { status: 404, error: "找不到该 Server。" };
@@ -173,7 +171,7 @@ app.delete("/api/servers/:id", requireAdmin, async (req, res) => {
   res.status(204).end();
 });
 
-app.get("/api/apps", requireAdmin, async (_req, res) => {
+app.get("/api/apps", async (_req, res) => {
   const state = await readState();
   res.json(
     state.apps.map(({ id, name, argsTemplate, createdAt }) => ({
@@ -185,7 +183,7 @@ app.get("/api/apps", requireAdmin, async (_req, res) => {
   );
 });
 
-app.post("/api/apps", requireAdmin, receiveUpload.single("exe"), async (req, res) => {
+app.post("/api/apps", receiveUpload.single("exe"), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "请选择 EXE 文件。" });
   const originalName = path.basename(req.file.originalname || "");
   if (path.extname(originalName).toLowerCase() !== ".exe") {
@@ -230,7 +228,7 @@ app.post("/api/apps", requireAdmin, receiveUpload.single("exe"), async (req, res
   });
 });
 
-app.delete("/api/apps/:id", requireAdmin, async (req, res) => {
+app.delete("/api/apps/:id", async (req, res) => {
   const result = await mutateState((state) => {
     const record = state.apps.find((item) => item.id === req.params.id);
     if (!record) return { status: 404, error: "找不到该 EXE 文件。" };
@@ -245,7 +243,7 @@ app.delete("/api/apps/:id", requireAdmin, async (req, res) => {
   res.status(204).end();
 });
 
-app.get("/api/tasks", requireAdmin, async (_req, res) => {
+app.get("/api/tasks", async (_req, res) => {
   const state = await readState();
   res.json(
     state.tasks
@@ -265,7 +263,7 @@ app.get("/api/tasks", requireAdmin, async (_req, res) => {
   );
 });
 
-app.post("/api/install-tasks", requireAdmin, async (req, res) => {
+app.post("/api/install-tasks", async (req, res) => {
   const values = {};
   for (const field of fields) {
     const value = req.body[field] ?? "";
