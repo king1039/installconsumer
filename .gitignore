@@ -3,3 +3,6 @@ data/
 agent-config.json
 .env
 *.log
+bin/
+obj/
+publish/
