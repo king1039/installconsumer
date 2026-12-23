@@ -299,12 +299,19 @@ try {
                         Label = $label
                         Key   = $fieldMap[$label]
                         Top   = $element.Current.BoundingRectangle.Top
+                        Left  = $element.Current.BoundingRectangle.Left
                     }
                     break
                 }
             }
         }
         $matchedFields = @($matchedFields | Sort-Object Top)
+
+        $editElements = @($elements | Where-Object {
+            -not $_.Current.IsOffscreen -and
+            $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit
+        } | Sort-Object { $_.Current.BoundingRectangle.Top })
+        $usedEditIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
         for ($index = 0; $index -lt $matchedFields.Count; $index++) {
             $field = $matchedFields[$index]
@@ -313,20 +320,44 @@ try {
                 throw "任务缺少字段 '$($field.Key)'，无法填写 '$($field.Label)'。"
             }
             $value = [string]$valueProperty.Value
-            [void]$matchedFieldKeys.Add($field.Key)
 
             Write-TaskProgress "正在填写：$($field.Label)"
-            [System.Windows.Forms.SendKeys]::SendWait('^a')
-            if ($value.Length -gt 0) {
-                [System.Windows.Forms.Clipboard]::SetText($value)
-                [System.Windows.Forms.SendKeys]::SendWait('^v')
+            $edit = $null
+            $bestDistance = [double]::PositiveInfinity
+            foreach ($candidate in $editElements) {
+                $candidateId = $candidate.GetRuntimeId() -join '.'
+                if ($usedEditIds.Contains($candidateId)) {
+                    continue
+                }
+                $rectangle = $candidate.Current.BoundingRectangle
+                $verticalDistance = [Math]::Abs($rectangle.Top - $field.Top)
+                if (
+                    $verticalDistance -le 100 -and
+                    $rectangle.Left -ge ($field.Left - 20) -and
+                    $verticalDistance -lt $bestDistance
+                ) {
+                    $edit = $candidate
+                    $bestDistance = $verticalDistance
+                }
             }
-            Start-Sleep -Milliseconds 250
-            Write-TaskProgress "已填写：$($field.Label)"
+            if ($null -eq $edit -and $editElements.Count -eq 1) {
+                $edit = $editElements[0]
+            }
+            if ($null -eq $edit) {
+                throw "找不到字段 '$($field.Label)' 对应的输入框，已停止以避免误填其他字段。"
+            }
 
-            if ($index -lt ($matchedFields.Count - 1)) {
-                [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
+            $valuePattern = $null
+            if (-not $edit.TryGetCurrentPattern(
+                [System.Windows.Automation.ValuePattern]::Pattern,
+                [ref]$valuePattern
+            )) {
+                throw "字段 '$($field.Label)' 的输入框不支持自动填写。"
             }
+            $valuePattern.SetValue($value)
+            [void]$usedEditIds.Add(($edit.GetRuntimeId() -join '.'))
+            [void]$matchedFieldKeys.Add($field.Key)
+            Write-TaskProgress "已填写：$($field.Label)"
         }
 
         $finishButton = Get-WizardButton -Elements $elements -Name 'Finish'

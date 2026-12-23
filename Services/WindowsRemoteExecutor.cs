@@ -87,6 +87,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         $response = $null
                         $operationError = $null
                         $taskCleanupError = $null
+                        $setupWindowProcessId = 0
                         try {
                             $taskDirectory = Join-Path (Join-Path $env:TEMP 'InstallConsumer') $TaskId
                             $runnerPath = Join-Path $taskDirectory 'InteractiveInstaller.ps1'
@@ -147,6 +148,9 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                             if ($line.Length -gt 0) {
                                                 $lastProgressAt = [DateTime]::UtcNow
                                                 $lastProgressMessage = $line
+                                                if ($line -match '已识别安装向导窗口：.*PID=(\d+)') {
+                                                    $setupWindowProcessId = [int]$Matches[1]
+                                                }
                                                 if ($line -like 'Install 已点击*') {
                                                     $installPhaseStarted = $true
                                                 }
@@ -245,6 +249,15 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                         }
                                         if ($null -ne $scheduledTask -and $scheduledTask.State -eq 'Running') {
                                             throw '停止交互安装计划任务后，进程在 10 秒内仍未退出。'
+                                        }
+                                        if ($mustStop -and $setupWindowProcessId -gt 0) {
+                                            $windowProcess = Get-Process -Id $setupWindowProcessId -ErrorAction SilentlyContinue
+                                            if ($windowProcess) {
+                                                Stop-Process -Id $setupWindowProcessId -Force -ErrorAction Stop
+                                                if (-not $windowProcess.WaitForExit(10000)) {
+                                                    throw "安装向导进程 $setupWindowProcessId 在 10 秒内未能退出。"
+                                                }
+                                            }
                                         }
                                         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
                                     }
