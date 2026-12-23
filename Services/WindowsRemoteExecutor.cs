@@ -139,7 +139,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     $started = $true
                                 }
                                 if (Test-Path -LiteralPath $progressPath) {
-                                    $progressText = [IO.File]::ReadAllText($progressPath)
+                                    $progressText = [IO.File]::ReadAllText($progressPath, [Text.Encoding]::UTF8)
                                     if ($progressText.Length -gt $progressOffset) {
                                         $newText = $progressText.Substring($progressOffset)
                                         $progressOffset = $progressText.Length
@@ -156,7 +156,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     }
                                 }
                                 if (Test-Path -LiteralPath $resultPath) {
-                                    $automationResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+                                    $automationResult = [IO.File]::ReadAllText($resultPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
                                     $response = [pscustomobject]@{
                                         kind = 'result'
                                         success = [bool]$automationResult.success
@@ -381,7 +381,11 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 $installResult = $script:installResult
                 $result.exitCode = $installResult.exitCode
                 $result.timedOut = [bool]$installResult.timedOut
-                Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"
+                if ($null -ne $result.exitCode) {
+                    Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"
+                } elseif ($installResult.error) {
+                    Write-InstallProgress "交互安装未完成：$($installResult.error)"
+                }
                 $result.success = -not $result.timedOut -and $result.exitCode -in @(0, 1641, 3010)
                 if ($payload.InstallerMode -eq 'interactiveWizard') {
                     $result.success = $result.success -and [bool]$installResult.success

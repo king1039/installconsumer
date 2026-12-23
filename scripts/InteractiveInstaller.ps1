@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$PayloadPath
 )
@@ -8,7 +8,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 
-$payload = Get-Content -LiteralPath $PayloadPath -Raw | ConvertFrom-Json
+$payload = [System.IO.File]::ReadAllText($PayloadPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $resultPath = [string]$payload.resultPath
 $progressPath = [string]$payload.progressPath
 $startedPath = [string]$payload.startedPath
@@ -23,6 +23,7 @@ $installerProcess = $null
 $script:installerProcessIds = [System.Collections.Generic.HashSet[int]]::new()
 $script:lastProcessTreeRefresh = [DateTime]::MinValue
 $script:unmatchedSetupProcessIds = [System.Collections.Generic.HashSet[int]]::new()
+$script:setupWindowProcessId = 0
 $fieldMap = [ordered]@{
     'Location Shortcut'                   = 'installName'
     'Broker-URI'                          = 'brokerUrl'
@@ -94,6 +95,7 @@ function Get-SetupWindow {
         ) {
             $windowProcessId = [int]$window.Current.ProcessId
             if ($script:installerProcessIds.Contains($windowProcessId)) {
+                $script:setupWindowProcessId = $windowProcessId
                 return $window
             }
             if ($script:unmatchedSetupProcessIds.Add($windowProcessId)) {
@@ -111,14 +113,50 @@ function Get-PageSignature {
     return (($Elements |
         Where-Object {
             -not $_.Current.IsOffscreen -and
-            $_.Current.Name -and
             $_.Current.ControlType -in @(
                 [System.Windows.Automation.ControlType]::Text,
-                [System.Windows.Automation.ControlType]::Button
+                [System.Windows.Automation.ControlType]::Button,
+                [System.Windows.Automation.ControlType]::Edit,
+                [System.Windows.Automation.ControlType]::ComboBox,
+                [System.Windows.Automation.ControlType]::CheckBox,
+                [System.Windows.Automation.ControlType]::RadioButton
             )
         } |
-        ForEach-Object { $_.Current.Name } |
-        Sort-Object -Unique) -join '|')
+        ForEach-Object {
+            $rectangle = $_.Current.BoundingRectangle
+            '{0}|{1}|{2}|{3}' -f
+                $_.Current.ControlType.ProgrammaticName,
+                $_.Current.Name,
+                [int]$rectangle.X,
+                [int]$rectangle.Y
+        } |
+        Sort-Object) -join '|')
+}
+
+function Wait-ForPageChange {
+    param(
+        [string]$PreviousSignature,
+        [int]$TimeoutMilliseconds = 10000
+    )
+
+    $transitionDeadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
+    while ([DateTime]::UtcNow -lt $transitionDeadline) {
+        Start-Sleep -Milliseconds 250
+        $candidateWindow = Get-SetupWindow
+        if ($null -eq $candidateWindow) {
+            continue
+        }
+        $candidateElements = $candidateWindow.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+        )
+        $candidateSignature = Get-PageSignature -Elements $candidateElements
+        if ($candidateSignature -cne $PreviousSignature) {
+            return $true
+        }
+    }
+
+    return $false
 }
 
 function Get-WizardButton {
@@ -219,7 +257,6 @@ try {
     }
 
     Write-TaskProgress "已识别安装向导窗口：$($window.Current.Name)（PID=$($window.Current.ProcessId)）。"
-    $lastSignature = $null
     $pageNumber = 1
     $installClicked = $false
 
@@ -250,9 +287,6 @@ try {
             [System.Windows.Automation.Condition]::TrueCondition
         )
         $signature = Get-PageSignature -Elements $elements
-        if ($null -ne $lastSignature -and $signature -eq $lastSignature) {
-            throw '点击向导按钮后页面没有变化；请确认目标桌面处于解锁状态。'
-        }
 
         $matchedFields = @()
         foreach ($label in $fieldMap.Keys) {
@@ -320,7 +354,6 @@ try {
         if ($null -ne $installButton) {
             Assert-RequiredFieldsMatched
             Write-TaskProgress '已到达安装页面，正在点击 Install。'
-            $lastSignature = $signature
             Invoke-WizardButton -Button $installButton -WindowTitle $window.Current.Name
             $installClicked = $true
             Write-TaskProgress 'Install 已点击，等待安装完成...'
@@ -332,10 +365,11 @@ try {
             if ($matchedFields.Count -eq 0) {
                 Write-TaskProgress "第 $pageNumber 页没有匹配的预设字段，保留默认值。"
             }
-            $lastSignature = $signature
             Invoke-WizardButton -Button $nextButton -WindowTitle $window.Current.Name
+            if (-not (Wait-ForPageChange -PreviousSignature $signature)) {
+                throw "第 $pageNumber 页点击 Next 后 10 秒内未检测到页面变化。"
+            }
             $pageNumber++
-            Start-Sleep -Milliseconds 800
             continue
         }
 
@@ -356,14 +390,42 @@ catch {
     $result.error = $_.Exception.Message
 }
 finally {
-    if (-not $result.success -and $installerProcess -and -not $installerProcess.HasExited) {
+    if (-not $result.success -and $installerProcess) {
+        $stopError = $null
+        if ($script:setupWindowProcessId -gt 0 -and $script:setupWindowProcessId -ne $installerProcess.Id) {
+            try {
+                $windowProcess = Get-Process -Id $script:setupWindowProcessId -ErrorAction SilentlyContinue
+                if ($windowProcess -and -not $windowProcess.HasExited) {
+                    $windowProcess.Kill()
+                    if (-not $windowProcess.WaitForExit(10000)) {
+                        throw "安装向导进程 $($script:setupWindowProcessId) 在 10 秒内未能退出。"
+                    }
+                }
+            } catch {
+                $stopError = $_.Exception.Message
+            }
+        }
         try {
-            $installerProcess.Kill()
-            if (-not $installerProcess.WaitForExit(10000)) {
-                $result.error = '自动化失败后，安装进程在 10 秒内未能退出。'
+            if (-not $installerProcess.HasExited) {
+                $installerProcess.Kill()
+                if (-not $installerProcess.WaitForExit(10000)) {
+                    throw "安装启动进程 $($installerProcess.Id) 在 10 秒内未能退出。"
+                }
             }
         } catch {
-            $result.error = "无法关闭失败的安装进程：$($_.Exception.Message)"
+            $stopError = if ($stopError) {
+                "$stopError；$($_.Exception.Message)"
+            } else {
+                $_.Exception.Message
+            }
+        }
+        if ($stopError) {
+            $stopError = "无法关闭失败的安装进程：$stopError"
+            $result.error = if ($result.error) {
+                "$($result.error)；$stopError"
+            } else {
+                $stopError
+            }
         }
     }
 
