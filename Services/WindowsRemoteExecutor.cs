@@ -120,7 +120,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                             $actionArguments = '-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -PayloadPath "{1}"' -f $runnerPath, $runnerPayloadPath
                             $action = New-ScheduledTaskAction -Execute $powerShellPath -Argument $actionArguments -WorkingDirectory $taskDirectory
                             $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Highest
-                            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Milliseconds ($TimeoutMilliseconds + 30000)) -MultipleInstances IgnoreNew
+                            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromMilliseconds($TimeoutMilliseconds + 30000)) -MultipleInstances IgnoreNew
                             $definition = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
                             Register-ScheduledTask -TaskName $taskName -InputObject $definition -Force -ErrorAction Stop | Out-Null
                             $taskRegistered = $true
