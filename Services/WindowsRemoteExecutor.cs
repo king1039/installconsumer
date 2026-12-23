@@ -15,8 +15,6 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
 
     private const int InstallerTimeoutMilliseconds = 2 * 60 * 60 * 1000;
     private const string ProgressPrefix = "INSTALLCONSUMER_PROGRESS:";
-    private static readonly string EncodedPowerShellScript =
-        Convert.ToBase64String(Encoding.Unicode.GetBytes(PowerShellScript));
     private static readonly Regex TargetPattern = new(
         @"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -380,12 +378,18 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         Directory.CreateDirectory(jobDirectory);
         var jobId = Guid.NewGuid().ToString("N");
         var payloadPath = Path.Combine(jobDirectory, $"{jobId}.json");
+        var scriptPath = Path.Combine(jobDirectory, $"{jobId}.ps1");
         try
         {
             await File.WriteAllTextAsync(
                 payloadPath,
                 JsonSerializer.Serialize(payload, JsonOptions),
                 new UTF8Encoding(false),
+                cancellationToken);
+            await File.WriteAllTextAsync(
+                scriptPath,
+                PowerShellScript,
+                new UTF8Encoding(true),
                 cancellationToken);
 
             using var process = new Process
@@ -406,8 +410,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             process.StartInfo.ArgumentList.Add("-NoLogo");
             process.StartInfo.ArgumentList.Add("-NoProfile");
             process.StartInfo.ArgumentList.Add("-NonInteractive");
-            process.StartInfo.ArgumentList.Add("-EncodedCommand");
-            process.StartInfo.ArgumentList.Add(EncodedPowerShellScript);
+            process.StartInfo.ArgumentList.Add("-ExecutionPolicy");
+            process.StartInfo.ArgumentList.Add("Bypass");
+            process.StartInfo.ArgumentList.Add("-File");
+            process.StartInfo.ArgumentList.Add(scriptPath);
 
             if (!process.Start())
             {
@@ -453,6 +459,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         finally
         {
             File.Delete(payloadPath);
+            File.Delete(scriptPath);
         }
     }
 
