@@ -19,7 +19,6 @@
           <label class="field"><span class="field-label">Password</span><input name="password" type="password" autocomplete="current-password" required></label>
           <button class="primary-button" type="submit">Sign in</button>
         </form>
-        <small class="login-help">Initial administrator: admin / 123456. Change the password immediately after signing in.</small>
       </section>
     </main>
 
@@ -62,7 +61,7 @@
                   <label class="field"><span class="field-label"><span id="install-name-label">Installation Name</span> <span class="required">*</span></span><input name="installName" list="recent-installName" placeholder="For example: OrderService" required><small class="field-hint" id="install-name-hint"></small><datalist id="recent-installName"></datalist></label>
                   <label class="field"><span class="field-label">Broker URL</span><input name="brokerUrl" list="recent-brokerUrl" placeholder="https://broker.example.com"><datalist id="recent-brokerUrl"></datalist></label>
                   <label class="field"><span class="field-label">Username</span><input name="username" list="recent-username" autocomplete="off" placeholder="Enter username"><datalist id="recent-username"></datalist></label>
-                  <label class="field"><span class="field-label">Password</span><input name="password" type="password" autocomplete="new-password" placeholder="Enter password (not saved in the browser)"></label>
+                  <label class="field"><span class="field-label">Password</span><span class="password-input-wrap"><input name="password" type="password" autocomplete="new-password" placeholder="Enter password"><span id="recent-password-suggestions" class="password-suggestions" role="listbox" hidden></span></span></label>
                   <label class="field"><span class="field-label">Datasource</span><input name="datasource" list="recent-datasource" placeholder="Enter datasource"><datalist id="recent-datasource"></datalist></label>
                   <label class="field"><span class="field-label">Database Name</span><input name="databaseName" list="recent-databaseName" placeholder="Enter database name"><datalist id="recent-databaseName"></datalist></label>
                   <label class="field"><span class="field-label">Database Schema</span><input name="databaseSchema" list="recent-databaseSchema" placeholder="Enter database schema"><datalist id="recent-databaseSchema"></datalist></label>
@@ -99,7 +98,7 @@
           <div class="config-grid">
             <section class="card config-card">
               <div class="card-heading"><div><h2>Target Servers</h2><p>Add hostnames and test WinRM using the application-pool domain account</p></div><span class="count-badge" id="server-count">0</span></div>
-              <form id="server-form" class="inline-form"><label class="field"><span class="field-label">Windows Hostname</span><input name="name" maxlength="253" placeholder="For example: ZEUV04504" required><small class="field-hint">Use a hostname or domain name. IP addresses are not supported with Kerberos.</small></label><button class="primary-button" type="submit">＋ Add and Test</button></form>
+              <form id="server-form" class="inline-form"><label class="field"><span class="field-label">Windows Hostname</span><input name="name" maxlength="253" placeholder="For example: ZEUV04504" required></label><button class="primary-button" type="submit">＋ Add and Test</button><small class="field-hint">Use a hostname or domain name. IP addresses are not supported with Kerberos.</small></form>
               <div id="servers-list" class="list-stack"><div class="empty-state">No servers configured</div></div>
             </section>
             <section class="card config-card">

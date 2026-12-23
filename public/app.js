@@ -31,6 +31,28 @@
     byId("error-panel").hidden = false;
   }
 
+  function getValidationMessage(control) {
+    const validity = control.validity;
+    if (validity.valueMissing) return "This field is required.";
+    if (validity.tooShort) return `Please enter at least ${control.minLength} characters.`;
+    if (validity.tooLong) return `Please enter no more than ${control.maxLength} characters.`;
+    if (validity.typeMismatch) return `Please enter a valid ${control.type}.`;
+    if (validity.patternMismatch) return "Please use the requested format.";
+    if (validity.rangeUnderflow) return `Please enter a value of at least ${control.min}.`;
+    if (validity.rangeOverflow) return `Please enter a value no greater than ${control.max}.`;
+    return "Please enter a valid value.";
+  }
+
+  document.querySelectorAll("form").forEach((form) => { form.noValidate = true; });
+  document.addEventListener("submit", (event) => {
+    const invalidControl = event.target.querySelector(":invalid");
+    if (!invalidControl) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    invalidControl.focus();
+    showError(new Error(getValidationMessage(invalidControl)));
+  }, true);
+
   async function api(url, options = {}) {
     const method = (options.method || "GET").toUpperCase();
     const requestUrl = new URL(url, window.location.href).href;
@@ -67,12 +89,34 @@
 
   function updateRecentInputs(serverId) {
     for (const field of fields) {
+      let saved = [];
+      try {
+        const values = JSON.parse(localStorage.getItem(`installconsumer.recent.${serverId}.${field}`) || "[]");
+        if (Array.isArray(values)) saved = values.filter((value) => typeof value === "string").slice(0, 3);
+      } catch {}
+      if (field === "password") {
+        const suggestions = byId("recent-password-suggestions");
+        suggestions.replaceChildren(...saved.map((value) => {
+          const option = document.createElement("button");
+          option.type = "button";
+          option.className = "password-suggestion";
+          option.setAttribute("role", "option");
+          option.textContent = value;
+          option.addEventListener("mousedown", (event) => event.preventDefault());
+          option.addEventListener("click", () => {
+            const input = byId("install-form").elements.password;
+            input.value = value;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            suggestions.hidden = true;
+            input.focus();
+          });
+          return option;
+        }));
+        suggestions.hidden = true;
+        continue;
+      }
       const datalist = byId(`recent-${field}`);
       if (!datalist) continue;
-      let saved = [];
-      if (field !== "password") {
-        try { saved = JSON.parse(localStorage.getItem(`installconsumer.recent.${serverId}.${field}`) || "[]"); } catch {}
-      }
       datalist.replaceChildren(...saved.map((value) => {
         const option = document.createElement("option");
         option.value = value;
@@ -84,15 +128,33 @@
   function saveRecentInputs(serverId, formData) {
     if (!serverId) return;
     for (const field of fields) {
-      if (field === "password") continue;
-      const value = String(formData.get(field) || "").trim();
+      const rawValue = String(formData.get(field) || "");
+      const value = field === "password" ? rawValue : rawValue.trim();
       if (!value) continue;
       const key = `installconsumer.recent.${serverId}.${field}`;
       let previous = [];
-      try { previous = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
+      try {
+        const values = JSON.parse(localStorage.getItem(key) || "[]");
+        if (Array.isArray(values)) previous = values.filter((item) => typeof item === "string");
+      } catch {}
       localStorage.setItem(key, JSON.stringify([value, ...previous.filter((item) => item !== value)].slice(0, 3)));
     }
   }
+
+  const passwordInput = byId("install-form").elements.password;
+  const passwordSuggestions = byId("recent-password-suggestions");
+  passwordInput.addEventListener("focus", () => {
+    if (passwordSuggestions.childElementCount) passwordSuggestions.hidden = false;
+  });
+  passwordInput.addEventListener("click", () => {
+    if (passwordSuggestions.childElementCount) passwordSuggestions.hidden = false;
+  });
+  passwordInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") passwordSuggestions.hidden = true;
+  });
+  document.addEventListener("click", (event) => {
+    if (!passwordSuggestions.parentElement.contains(event.target)) passwordSuggestions.hidden = true;
+  });
 
   function renderServers() {
     const selected = byId("serverId").value;
@@ -402,6 +464,7 @@
       byId("execution-state").textContent = "Task submitted";
       byId("execution-log").textContent = "Task submitted; waiting for a worker.";
       saveRecentInputs(payload.serverId, formData);
+      updateRecentInputs(payload.serverId);
       form.elements.password.value = "";
       await refresh();
       showToast(`Installation task submitted: ${result.id.slice(0, 8)}`);

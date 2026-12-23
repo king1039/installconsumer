@@ -196,24 +196,93 @@ function Set-WizardWindowFocus {
 function Invoke-WizardButton {
     param(
         [System.Windows.Automation.AutomationElement]$Button,
-        [string]$WindowTitle
+        [string]$Name,
+        [string]$PreviousSignature
     )
 
-    $pattern = $null
-    if ($Button.TryGetCurrentPattern(
-        [System.Windows.Automation.InvokePattern]::Pattern,
-        [ref]$pattern
-    )) {
-        $pattern.Invoke()
-        return
+    $invokeError = $null
+    $invokeAttempted = $false
+    $keyboardFallbackAt = [DateTime]::MinValue
+    try {
+        if ($Button.Current.IsEnabled) {
+            $pattern = $null
+            if ($Button.TryGetCurrentPattern(
+                [System.Windows.Automation.InvokePattern]::Pattern,
+                [ref]$pattern
+            )) {
+                $invokeAttempted = $true
+                try {
+                    $pattern.Invoke()
+                    return
+                } catch {
+                    $invokeError = $_.Exception.Message
+                    $keyboardFallbackAt = [DateTime]::UtcNow.AddMilliseconds(500)
+                }
+            }
+        }
+    } catch {
+        $invokeError = $_.Exception.Message
     }
 
-    $shell = New-Object -ComObject WScript.Shell
-    if (-not $shell.AppActivate($WindowTitle)) {
-        throw "Could not activate the setup wizard to click $($Button.Current.Name)."
+    $activationDeadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([DateTime]::UtcNow -lt $activationDeadline) {
+        $window = Get-SetupWindow
+        if ($null -eq $window) {
+            Start-Sleep -Milliseconds 200
+            continue
+        }
+        $elements = $window.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+        )
+        if ((Get-PageSignature -Elements $elements) -cne $PreviousSignature) {
+            Write-TaskProgress "The wizard page changed after requesting $Name; skipping a repeated click."
+            return
+        }
+
+        $currentButton = Get-WizardButton -Elements $elements -Name $Name
+        if ($null -ne $currentButton -and $currentButton.Current.IsEnabled) {
+            $currentPattern = $null
+            $hasCurrentPattern = $currentButton.TryGetCurrentPattern(
+                [System.Windows.Automation.InvokePattern]::Pattern,
+                [ref]$currentPattern
+            )
+            if ($hasCurrentPattern -and -not $invokeAttempted) {
+                $invokeAttempted = $true
+                try {
+                    $currentPattern.Invoke()
+                    return
+                } catch {
+                    $invokeError = $_.Exception.Message
+                    $keyboardFallbackAt = [DateTime]::UtcNow.AddMilliseconds(500)
+                }
+            }
+            if ($invokeAttempted -and [DateTime]::UtcNow -lt $keyboardFallbackAt) {
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+
+            $invokeSuffix = if ($invokeError) { ": $invokeError" } else { "" }
+            Write-TaskProgress "UI Automation could not invoke $Name$invokeSuffix; trying keyboard activation."
+            $focusError = $null
+            try {
+                $currentButton.SetFocus()
+            } catch {
+                $focusError = $_.Exception.Message
+            }
+            $shell = New-Object -ComObject WScript.Shell
+            if (-not $shell.AppActivate([int]$window.Current.ProcessId)) {
+                throw "Could not activate the setup wizard to click $Name. SetFocus error: $focusError"
+            }
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            return
+        }
+
+        Start-Sleep -Milliseconds 200
     }
 
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $errorDetail = if ($invokeError) { " UI Automation error: $invokeError" } else { "" }
+    throw "The $Name button was not ready for activation within 5 seconds.$errorDetail"
 }
 
 try {
@@ -367,7 +436,7 @@ try {
         if ($null -ne $finishButton) {
             Assert-RequiredFieldsMatched
             Write-TaskProgress 'The setup wizard reached the Finish page. Clicking Finish.'
-            Invoke-WizardButton -Button $finishButton -WindowTitle $window.Current.Name
+            Invoke-WizardButton -Button $finishButton -Name 'Finish' -PreviousSignature $signature
             if (-not $installerProcess.WaitForExit(60000)) {
                 throw 'The installer did not exit within 60 seconds after Finish was clicked.'
             }
@@ -385,7 +454,7 @@ try {
         if ($null -ne $installButton) {
             Assert-RequiredFieldsMatched
             Write-TaskProgress 'Reached the installation page. Clicking Install.'
-            Invoke-WizardButton -Button $installButton -WindowTitle $window.Current.Name
+            Invoke-WizardButton -Button $installButton -Name 'Install' -PreviousSignature $signature
             $installClicked = $true
             Write-TaskProgress 'Install clicked; waiting for installation to finish...'
             Start-Sleep -Seconds 1
@@ -396,7 +465,7 @@ try {
             if ($matchedFields.Count -eq 0) {
                 Write-TaskProgress "Page $pageNumber has no matching preset fields; keeping the defaults."
             }
-            Invoke-WizardButton -Button $nextButton -WindowTitle $window.Current.Name
+            Invoke-WizardButton -Button $nextButton -Name 'Next' -PreviousSignature $signature
             if (-not (Wait-ForPageChange -PreviousSignature $signature)) {
                 throw "No page change detected within 10 seconds after clicking Next on page $pageNumber."
             }
