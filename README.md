@@ -7,6 +7,7 @@ InstallConsumer is an ASP.NET Core 10 IIS application for managing and remotely 
 - IIS hosts the portal through ASP.NET Core Module (in-process), like `TatooOpsPortal`. The portal does not require Node.js.
 - The portal uses its own username/password login and secure authentication cookie.
 - A new data directory is seeded with the initial administrator `admin` / `123456`. The first login is restricted to the change-password page until the default password is replaced. Passwords are stored as salted PBKDF2 hashes; only administrators can manage users, and every user can change only their own password.
+- New standard users are created with the temporary password `12345678` and must change it when they first sign in.
 - The portal stores state and uploaded installers under `INSTALLCONSUMER_DATA_DIR` (default: `data` beside the published application).
 - The portal's background worker uses Kerberos PowerShell Remoting (WinRM) as the IIS application-pool identity. Installers run through a temporary scheduled task in that same account's logged-in desktop session.
 - Only administrators can register targets or upload/delete installers. Authenticated users can submit tasks using those administrator-approved targets and packages.
@@ -43,7 +44,7 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 
    Create that directory and grant Modify permission to the site's app-pool identity. It contains uploaded EXEs, task state, and temporary task payloads.
 7. Set the app-pool identity to the domain account used for remote installation, for example `DOMAIN\adm`. Grant that account local administrator and WinRM access on each target. The portal uses the app-pool identity with Kerberos; no password file or per-target credential is stored by the application.
-8. Recycle the app pool and open the site's HTTPS URL. Sign in with `admin` / `123456`, then change the default password in **修改密码**. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
+8. Recycle the app pool and open the site's HTTPS URL. Sign in with `admin` / `123456`, then change the default password on the **Change Password** page. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
 
 `MAX_UPLOAD_BYTES` defaults to 512 MiB. The IIS request limit is 513 MiB to allow multipart overhead. If the application upload limit changes, set IIS `maxAllowedContentLength` slightly higher than the file limit.
 
@@ -56,9 +57,9 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
    ```
 
 2. Keep WinRM reachable only from the portal server's trusted network. Use a domain hostname or FQDN when registering a target; IP addresses are rejected because the connection uses Kerberos.
-3. In **配置管理**, add the target hostname. The portal tests a real WinRM command using the IIS app-pool identity and only saves the target if that test succeeds. Use **测试 WinRM 连接** to recheck a saved target.
-4. Upload a trusted EXE. Every package uses **PasuConsumer 向导自动填值** and starts a temporary scheduled task in the target's interactive desktop session. The IIS application-pool identity must already be logged in and the desktop must remain unlocked. Known wizard fields (`Location Shortcut`, Broker URL, username/password, database fields, and source queue) are matched by label; other pages are advanced without changing their defaults. The temporary task and files are removed after execution. Before clicking Install, the runner verifies that every supported field was found. Existing package records are migrated to interactive mode at startup.
-5. In **安装操作**, submit the task values. The runner fills matching wizard fields, clicks **Next** through default-only pages, and clicks **Install** when shown. PowerShell output, errors, and wizard progress are shown in the execution console; submitted passwords are redacted. Failures include the returned error detail when available.
+3. In **Configuration**, add the target hostname. The portal tests a real WinRM command using the IIS app-pool identity and only saves the target if that test succeeds. Use **Test WinRM connection** to recheck a saved target.
+4. Upload a trusted EXE. Every package uses the **PasuConsumer wizard automation** and starts a temporary scheduled task in the target's interactive desktop session. The IIS application-pool identity must already be logged in and the desktop must remain unlocked. Known wizard fields (`Location Shortcut`, Broker URL, username/password, database fields, and source queue) are matched by label; other pages are advanced without changing their defaults. The temporary task and files are removed after execution. Before clicking Install, the runner verifies that every supported field was found. Existing package records are migrated to interactive mode at startup.
+5. In **Install**, submit the task values. The runner fills matching wizard fields, clicks **Next** through default-only pages, and clicks **Install** when shown. PowerShell output, errors, and wizard progress are shown in the execution console; submitted passwords are redacted. Failures include the returned error detail when available.
 6. WinRM connection setup times out after 15 seconds, individual remoting operations after 5 minutes, wizard-window discovery after 120 seconds, and non-install UI steps after 60 seconds without progress. The installation itself has a two-hour limit. Exit codes `0`, `1641`, and `3010` are treated as success; `1641`/`3010` indicate a reboot. If IIS stops during a task, the portal marks the task interrupted; check the target before retrying.
 7. On the first startup after upgrading from the old agent-based version, existing queued tasks are marked failed and are not run automatically. Review them and submit new tasks after verifying the target configuration.
 

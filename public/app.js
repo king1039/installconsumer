@@ -1,4 +1,5 @@
 (() => {
+  const defaultNewUserPassword = "12345678";
   const fields = ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"];
   const state = { servers: [], apps: [], tasks: [], users: [], currentUser: null, toastTimer: null, refreshTimer: null, taskLogTimer: null, taskLogRefreshInProgress: false, activeTaskId: null };
   const byId = (id) => document.getElementById(id);
@@ -8,13 +9,13 @@
 
   function updateInstallModeNote() {
     const app = state.apps.find((item) => item.id === byId("appId").value);
-    byId("install-name-label").textContent = app ? "Location Shortcut" : "安装后的名称";
+    byId("install-name-label").textContent = app ? "Location Shortcut" : "Installation Name";
     byId("install-name-hint").textContent = app
-      ? "交互向导中对应 Location Shortcut 字段。"
+      ? "This corresponds to the Location Shortcut field in the setup wizard."
       : "";
     byId("install-mode-note").textContent = !app
-      ? "请先选择安装包。"
-      : "向导自动填值要求目标机上 IIS 应用程序池账号已登录，且桌面保持解锁。";
+      ? "Select an installer package first."
+      : "Wizard automation requires the IIS application-pool account to be signed in on the target with the desktop unlocked.";
   }
 
   function showToast(message) {
@@ -38,7 +39,7 @@
       response = await fetch(url, options);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`${method} ${requestUrl}\n网络请求失败：${detail}`);
+      throw new Error(`${method} ${requestUrl}\nNetwork request failed: ${detail}`);
     }
     if (!response.ok) {
       let detail = "";
@@ -61,7 +62,7 @@
 
   function dateLabel(value) {
     if (!value) return "—";
-    return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+    return new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
   }
 
   function updateRecentInputs(serverId) {
@@ -96,19 +97,19 @@
   function renderServers() {
     const selected = byId("serverId").value;
     byId("server-count").textContent = String(state.servers.length);
-    byId("serverId").innerHTML = `<option value="">选择要安装的 Server</option>${state.servers.map((server) =>
+    byId("serverId").innerHTML = `<option value="">Select a server</option>${state.servers.map((server) =>
       `<option value="${escapeHtml(server.id)}">${escapeHtml(server.name)}</option>`).join("")}`;
     if (state.servers.some((server) => server.id === selected)) byId("serverId").value = selected;
     if (!state.servers.length) {
-      byId("servers-list").innerHTML = '<div class="empty-state">还没有配置 Server</div>';
+      byId("servers-list").innerHTML = '<div class="empty-state">No servers configured</div>';
     } else {
       byId("servers-list").innerHTML = state.servers.map((server) => {
         const status = server.connectionStatus === "connected"
-          ? `WinRM 已连接 · ${escapeHtml(server.remoteMachineName || server.name)}`
+          ? `WinRM connected · ${escapeHtml(server.remoteMachineName || server.name)}`
           : server.connectionStatus === "failed"
-            ? `连接失败 · ${escapeHtml(server.connectionError || "请检查 WinRM")}`
-            : "尚未测试 WinRM";
-        return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${status}</small></div><div class="row-actions"><button class="icon-button" data-test-server="${escapeHtml(server.id)}" title="测试 WinRM 连接" aria-label="测试 WinRM 连接">↻</button><button class="icon-button delete-button" data-delete-server="${escapeHtml(server.id)}" title="删除 Server" aria-label="删除 Server">×</button></div></div>`;
+            ? `Connection failed · ${escapeHtml(server.connectionError || "Check WinRM")}`
+            : "WinRM not tested";
+        return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(server.name)}">${escapeHtml(server.name)}</strong><small>${status}</small></div><div class="row-actions"><button class="icon-button" data-test-server="${escapeHtml(server.id)}" title="Test WinRM connection" aria-label="Test WinRM connection">↻</button><button class="icon-button delete-button" data-delete-server="${escapeHtml(server.id)}" title="Delete server" aria-label="Delete server">×</button></div></div>`;
       }).join("");
     }
   }
@@ -116,33 +117,33 @@
   function renderApps() {
     const selected = byId("appId").value;
     byId("app-count").textContent = String(state.apps.length);
-    byId("appId").innerHTML = `<option value="">选择要安装的 EXE 文件</option>${state.apps.map((item) => {
+    byId("appId").innerHTML = `<option value="">Select an EXE installer</option>${state.apps.map((item) => {
       return `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} · ${dateLabel(item.createdAt)}</option>`;
     }).join("")}`;
     if (state.apps.some((item) => item.id === selected)) byId("appId").value = selected;
     updateInstallModeNote();
     byId("apps-list").innerHTML = state.apps.length ? state.apps.map((item) => {
-      return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><small>向导自动填值 · ${dateLabel(item.createdAt)}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-app="${escapeHtml(item.id)}" title="删除安装包">×</button></div></div>`;
-    }).join("") : '<div class="empty-state">还没有上传安装包</div>';
+      return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><small>Wizard automation · ${dateLabel(item.createdAt)}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-app="${escapeHtml(item.id)}" title="Delete installer">×</button></div></div>`;
+    }).join("") : '<div class="empty-state">No installers uploaded</div>';
   }
 
   function renderTasks() {
-    byId("task-count").textContent = `${state.tasks.length} 个任务`;
+    byId("task-count").textContent = `${state.tasks.length} tasks`;
     byId("tasks-body").innerHTML = state.tasks.length ? state.tasks.map((task) => {
-      const labels = { queued: "排队中", running: "执行中", success: "已完成", failed: "失败" };
+      const labels = { queued: "Queued", running: "Running", success: "Completed", failed: "Failed" };
       const result = task.status === "failed"
-        ? escapeHtml(task.error || `退出码 ${task.exitCode ?? "未知"}`)
+        ? escapeHtml(task.error || `Exit code ${task.exitCode ?? "unknown"}`)
         : task.status === "success" && task.exitCode === 3010
-          ? "安装成功，需要重启目标机"
+            ? "Installed successfully; target restart required"
           : task.status === "success" && task.exitCode === 1641
-            ? "安装成功，目标机正在重启"
+              ? "Installed successfully; target is restarting"
             : task.status === "success"
-              ? "安装程序已正常退出"
+                ? "Installer exited successfully"
               : task.status === "running"
-                ? "正在通过 WinRM 执行"
-                : "等待执行";
-      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${escapeHtml(task.submittedBy || "未知用户")}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${result}</td></tr>`;
-    }).join("") : '<tr><td class="table-empty" colspan="6">暂无安装任务</td></tr>';
+                  ? "Running through WinRM"
+                  : "Waiting to start";
+      return `<tr><td><span class="task-app" title="${escapeHtml(task.appName)}">${escapeHtml(task.appName)}</span></td><td class="task-server">${escapeHtml(task.serverName)}</td><td>${escapeHtml(task.submittedBy || "Unknown user")}</td><td>${dateLabel(task.createdAt)}</td><td><span class="task-status status-${escapeHtml(task.status)}">${labels[task.status] || escapeHtml(task.status)}</span></td><td>${result}</td></tr>`;
+    }).join("") : '<tr><td class="table-empty" colspan="6">No installation tasks yet</td></tr>';
   }
 
   function renderExecutionConsole() {
@@ -154,23 +155,23 @@
       state.activeTaskId = task?.id || null;
     }
     if (!task) {
-      status.textContent = "等待安装任务";
-      output.textContent = "等待提交安装任务。";
+      status.textContent = "Waiting for an installation task";
+      output.textContent = "Waiting for an installation task to be submitted.";
       return;
     }
 
-    const labels = { queued: "排队中", running: "执行中", success: "已完成", failed: "失败" };
+    const labels = { queued: "Queued", running: "Running", success: "Completed", failed: "Failed" };
     status.textContent = labels[task.status] || task.status;
     const lines = (task.logs || []).map((entry) => {
       const timestamp = new Date(entry.timestamp);
       const time = Number.isNaN(timestamp.getTime())
         ? "--:--:--"
-        : new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(timestamp);
+        : new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(timestamp);
       return `[${time}] ${entry.message}`;
     });
     output.textContent = lines.length
       ? lines.join("\n")
-      : "该任务尚无执行日志（可能是部署前创建的历史任务）。";
+      : "No execution log is available for this task (it may predate this deployment).";
     output.scrollTop = output.scrollHeight;
   }
 
@@ -215,24 +216,24 @@
     state.users = await api("/api/users");
     byId("users-list").innerHTML = state.users.length ? state.users.map((user) => {
       const isCurrentUser = user.id === state.currentUser.id;
-      const role = user.isAdmin ? "管理员" : "普通用户";
+      const role = user.isAdmin ? "Administrator" : "Standard user";
       const deleteButton = isCurrentUser
-        ? '<button class="icon-button" disabled title="不能删除当前登录账号">×</button>'
-        : `<button class="icon-button delete-button" data-delete-user="${escapeHtml(user.id)}" title="删除用户">×</button>`;
-      return `<div class="config-row"><div class="config-row-main"><strong>${escapeHtml(user.username)}${isCurrentUser ? "（当前账号）" : ""}</strong><small>${role} · ${dateLabel(user.createdAt)}</small></div><div class="row-actions">${deleteButton}</div></div>`;
-    }).join("") : '<div class="empty-state">暂无用户</div>';
+        ? '<button class="icon-button" disabled title="You cannot delete the account you are signed in with">×</button>'
+        : `<button class="icon-button delete-button" data-delete-user="${escapeHtml(user.id)}" title="Delete user">×</button>`;
+      return `<div class="config-row"><div class="config-row-main"><strong>${escapeHtml(user.username)}${isCurrentUser ? " (Current account)" : ""}</strong><small>${role} · ${dateLabel(user.createdAt)}</small></div><div class="row-actions">${deleteButton}</div></div>`;
+    }).join("") : '<div class="empty-state">No users</div>';
   }
 
   byId("refresh-tasks").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    button.textContent = "刷新中…";
+    button.textContent = "Refreshing...";
     await runWithToast(async () => {
       await refreshTasks();
-      showToast("任务状态已更新");
+      showToast("Task status updated");
     });
     button.disabled = false;
-    button.textContent = "↻ 刷新";
+    button.textContent = "↻ Refresh";
   });
 
   function showLogin() {
@@ -267,7 +268,7 @@
     showApplication();
     if (user.mustChangePassword) {
       showPage("password");
-      showToast("首次登录请先修改初始密码");
+      showToast("Change the temporary password before continuing.");
       return;
     }
     await refresh();
@@ -306,7 +307,7 @@
       });
       form.reset();
       await enterApplication(user);
-      if (!user.mustChangePassword) showToast(`已登录：${user.username}`);
+      if (!user.mustChangePassword) showToast(`Signed in as ${user.username}`);
     } catch (error) {
       showError(error);
     } finally {
@@ -343,12 +344,11 @@
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           username: values.get("username"),
-          password: values.get("password"),
         }),
       });
       form.reset();
       await refreshUsers();
-      showToast("用户已添加");
+      showToast(`User added. Temporary password: ${defaultNewUserPassword}. It must be changed at first sign-in.`);
     });
     button.disabled = false;
   });
@@ -359,7 +359,7 @@
     const button = form.querySelector('button[type="submit"]');
     const values = new FormData(form);
     if (values.get("newPassword") !== values.get("confirmPassword")) {
-      showError(new Error("两次输入的新密码不一致。"));
+      showError(new Error("The new passwords do not match."));
       return;
     }
     button.disabled = true;
@@ -375,7 +375,8 @@
       form.reset();
       state.currentUser.mustChangePassword = false;
       await enterApplication(state.currentUser);
-      showToast("密码已修改");
+      showPage("operate");
+      showToast("Password changed");
     });
     button.disabled = false;
   });
@@ -398,12 +399,12 @@
         body: JSON.stringify(payload),
       });
       state.activeTaskId = result.id;
-      byId("execution-state").textContent = "任务已提交";
-      byId("execution-log").textContent = "任务已提交，等待后台执行器领取。";
+      byId("execution-state").textContent = "Task submitted";
+      byId("execution-log").textContent = "Task submitted; waiting for a worker.";
       saveRecentInputs(payload.serverId, formData);
       form.elements.password.value = "";
       await refresh();
-      showToast(`安装任务已提交：${result.id.slice(0, 8)}`);
+      showToast(`Installation task submitted: ${result.id.slice(0, 8)}`);
     });
     button.disabled = false;
   });
@@ -421,7 +422,7 @@
       });
       form.reset();
       await refresh();
-      showToast(`WinRM 连接成功：${result.server.remoteMachineName}`);
+      showToast(`WinRM connection succeeded: ${result.server.remoteMachineName}`);
     });
     button.disabled = false;
   });
@@ -431,7 +432,7 @@
   });
 
   byId("exe-file").addEventListener("change", (event) => {
-    byId("file-name").textContent = event.target.files[0]?.name || "选择或拖放 EXE 文件";
+    byId("file-name").textContent = event.target.files[0]?.name || "Choose or drop an EXE file";
   });
   const uploadZone = document.querySelector(".upload-zone");
   uploadZone.addEventListener("dragover", (event) => {
@@ -455,11 +456,11 @@
       const data = new FormData(form);
       const uploaded = await api("/api/apps", { method: "POST", body: data });
       form.reset();
-      byId("file-name").textContent = "选择或拖放 EXE 文件";
+      byId("file-name").textContent = "Choose or drop an EXE file";
       await refresh();
       byId("appId").value = uploaded.id;
       updateInstallModeNote();
-      showToast("安装包上传成功，已选中新版本（向导自动填值）");
+      showToast("Installer uploaded and selected (wizard automation)");
     });
     button.disabled = false;
   });
@@ -470,32 +471,32 @@
     const deleteApp = event.target.closest("[data-delete-app]");
     const deleteUser = event.target.closest("[data-delete-user]");
     if (deleteServer) runWithToast(async () => {
-      if (!confirm("确定删除此 Server？已排队或执行中的任务会阻止删除。")) return;
+      if (!confirm("Delete this server? It cannot be deleted while tasks are queued or running.")) return;
       await api(`/api/servers/${encodeURIComponent(deleteServer.dataset.deleteServer)}`, { method: "DELETE" });
       await refresh();
-      showToast("Server 已删除");
+      showToast("Server deleted");
     });
     if (testServer) runWithToast(async () => {
       testServer.disabled = true;
       try {
         const result = await api(`/api/servers/${encodeURIComponent(testServer.dataset.testServer)}/test`, { method: "POST" });
         await refresh();
-        showToast(`WinRM 连接成功：${result.machineName}`);
+        showToast(`WinRM connection succeeded: ${result.machineName}`);
       } finally {
         testServer.disabled = false;
       }
     });
     if (deleteApp) runWithToast(async () => {
-      if (!confirm("确定删除此安装包？已排队或执行中的任务会阻止删除。")) return;
+      if (!confirm("Delete this installer? It cannot be deleted while tasks are queued or running.")) return;
       await api(`/api/apps/${encodeURIComponent(deleteApp.dataset.deleteApp)}`, { method: "DELETE" });
       await refresh();
-      showToast("安装包已删除");
+      showToast("Installer deleted");
     });
     if (deleteUser) runWithToast(async () => {
-      if (!confirm("确定删除此用户？该用户将无法继续登录。")) return;
+      if (!confirm("Delete this user? They will no longer be able to sign in.")) return;
       await api(`/api/users/${encodeURIComponent(deleteUser.dataset.deleteUser)}`, { method: "DELETE" });
       await refreshUsers();
-      showToast("用户已删除");
+      showToast("User deleted");
     });
   });
 

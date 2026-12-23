@@ -39,7 +39,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 $values = $payload.ValuesJson | ConvertFrom-Json
                 $passwordProperty = $values.PSObject.Properties['password']
                 if ($passwordProperty -and $passwordProperty.Value) {
-                    $safeMessage = $safeMessage.Replace([string]$passwordProperty.Value, '[已脱敏]')
+                    $safeMessage = $safeMessage.Replace([string]$passwordProperty.Value, '[REDACTED]')
                 }
             }
             $safeMessage = $safeMessage -replace '[\r\n]+', ' '
@@ -55,11 +55,11 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             $sessionOptions = New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 300000
             $session = New-PSSession -ComputerName $payload.Target -Authentication Kerberos -SessionOption $sessionOptions -ErrorAction Stop
             $result.machineName = [string](Invoke-Command -Session $session -ScriptBlock { [Environment]::MachineName } -ErrorAction Stop)
-            Write-InstallProgress "WinRM 连接成功：$($result.machineName)"
+            Write-InstallProgress "WinRM connection succeeded: $($result.machineName)"
             if ($payload.Mode -eq 'test') {
                 $result.success = $true
             } else {
-                Write-InstallProgress 'PS> Invoke-Command：准备目标机临时目录'
+                Write-InstallProgress 'PS> Invoke-Command: preparing the temporary directory on the target'
                 $remoteDirectory = [string](Invoke-Command -Session $session -ScriptBlock {
                     param([string]$TaskId)
                     $directory = Join-Path (Join-Path $env:TEMP 'InstallConsumer') $TaskId
@@ -69,10 +69,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 $remoteInstaller = Join-Path $remoteDirectory 'installer.exe'
                 Write-InstallProgress "PS> Copy-Item -ToSession '$([IO.Path]::GetFileName($payload.PackagePath))' -> '$remoteInstaller'"
                 Copy-Item -ToSession $session -Path $payload.PackagePath -Destination $remoteInstaller -Force -ErrorAction Stop
-                Write-InstallProgress '安装包复制完成。'
+                Write-InstallProgress 'Installer package copied.'
                 $script:installResult = $null
                 if ($payload.InstallerMode -eq 'interactiveWizard') {
-                    Write-InstallProgress '交互式模式：在目标机已登录桌面会话中启动安装向导。'
+                    Write-InstallProgress 'Interactive mode: starting the setup wizard in the target desktop session.'
                     Invoke-Command -Session $session -ScriptBlock {
                         param(
                             [string]$InstallerPath,
@@ -132,7 +132,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                             $watch = [Diagnostics.Stopwatch]::StartNew()
                             $progressOffset = 0
                             $lastProgressAt = [DateTime]::UtcNow
-                            $lastProgressMessage = '等待交互安装脚本启动。'
+                            $lastProgressMessage = 'Waiting for the interactive installer script to start.'
                             $started = $false
                             $installPhaseStarted = $false
                             while ($watch.ElapsedMilliseconds -lt ($TimeoutMilliseconds + 60000)) {
@@ -148,10 +148,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                             if ($line.Length -gt 0) {
                                                 $lastProgressAt = [DateTime]::UtcNow
                                                 $lastProgressMessage = $line
-                                                if ($line -match '已识别安装向导窗口：.*PID=(\d+)') {
+                                                if ($line -match 'Setup wizard window identified: .*PID=(\d+)') {
                                                     $setupWindowProcessId = [int]$Matches[1]
                                                 }
-                                                if ($line -like 'Install 已点击*') {
+                                                if ($line -like 'Install clicked*') {
                                                     $installPhaseStarted = $true
                                                 }
                                                 [pscustomobject]@{ kind = 'progress'; message = $line }
@@ -171,7 +171,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     break
                                 }
                                 if (-not $started -and $watch.Elapsed.TotalSeconds -ge 30) {
-                                    throw "交互安装任务未启动。请确认目标机上 IIS 应用程序池账号 '$identity' 已登录且桌面未锁定。"
+                                    throw "The interactive installation task did not start. Ensure the IIS application-pool account '$identity' is signed in on the target and the desktop is unlocked."
                                 }
                                 if (
                                     $started -and
@@ -182,13 +182,13 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     if ($scheduledTask.State -eq 'Running') {
                                         Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
                                     }
-                                    throw "交互安装步骤超过 60 秒没有进度。最后状态：$lastProgressMessage"
+                                    throw "The interactive installation step made no progress for 60 seconds. Last status: $lastProgressMessage"
                                 }
                                 if ($started -and $watch.Elapsed.TotalSeconds -ge 10) {
                                     $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
                                     if ($scheduledTask.State -ne 'Running') {
                                         $taskInfo = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
-                                        throw "交互安装任务已提前退出，未返回结果。Task Scheduler 结果码：$($taskInfo.LastTaskResult)。"
+                                        throw "The interactive installation task exited early without returning a result. Task Scheduler result code: $($taskInfo.LastTaskResult)."
                                     }
                                 }
                                 if ($watch.ElapsedMilliseconds -ge ($TimeoutMilliseconds + 30000)) {
@@ -201,7 +201,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                         success = $false
                                         exitCode = $null
                                         timedOut = $true
-                                        error = '交互式安装运行超过 2 小时，已超时。'
+                                        error = 'Interactive installation timed out after 2 hours.'
                                     }
                                     break
                                 }
@@ -209,7 +209,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                             }
 
                             if ($null -eq $response) {
-                                throw '交互式安装任务未返回结果。'
+                                throw 'The interactive installation task did not return a result.'
                             }
                         } catch {
                             $operationError = $_.Exception.Message
@@ -248,14 +248,14 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                             }
                                         }
                                         if ($null -ne $scheduledTask -and $scheduledTask.State -eq 'Running') {
-                                            throw '停止交互安装计划任务后，进程在 10 秒内仍未退出。'
+                                            throw 'The process did not exit within 10 seconds after stopping the interactive installation task.'
                                         }
                                         if ($mustStop -and $setupWindowProcessId -gt 0) {
                                             $windowProcess = Get-Process -Id $setupWindowProcessId -ErrorAction SilentlyContinue
                                             if ($windowProcess) {
                                                 Stop-Process -Id $setupWindowProcessId -Force -ErrorAction Stop
                                                 if (-not $windowProcess.WaitForExit(10000)) {
-                                                    throw "安装向导进程 $setupWindowProcessId 在 10 秒内未能退出。"
+                                                    throw "Setup wizard process $setupWindowProcessId did not exit within 10 seconds."
                                                 }
                                             }
                                         }
@@ -277,7 +277,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                             }
                         }
                         if ($taskCleanupError) {
-                            $cleanupMessage = "计划任务清理失败：$taskCleanupError"
+                            $cleanupMessage = "Scheduled task cleanup failed: $taskCleanupError"
                             if ($null -eq $response) {
                                 $response = [pscustomobject]@{
                                     kind = 'result'
@@ -304,8 +304,8 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         }
                     }
                 } else {
-                    Write-InstallProgress 'PS> Process.Start(installer.exe, [安装参数已隐藏])'
-                    Write-InstallProgress '通过 WinRM 静默启动安装程序。'
+                    Write-InstallProgress 'PS> Process.Start(installer.exe, [arguments redacted])'
+                    Write-InstallProgress 'Starting the installer through WinRM.'
                     Invoke-Command -Session $session -ScriptBlock {
                         param([string]$InstallerPath, [string]$ArgumentsJson, [int]$TimeoutMilliseconds)
                         function ConvertTo-CommandLineArgument([string]$Argument) {
@@ -351,12 +351,12 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         $startInfo.CreateNoWindow = $true
                         $process = [Diagnostics.Process]::Start($startInfo)
                         if ($null -eq $process) {
-                            throw '目标服务器未能创建安装进程。'
+                            throw 'The target server could not create the installer process.'
                         }
                         try {
                             [pscustomobject]@{
                                 kind = 'progress'
-                                message = "目标服务器已创建安装进程，PID=$($process.Id)。正在等待其退出。"
+                                message = "Installer process created on the target (PID=$($process.Id)). Waiting for it to exit."
                             }
                             $stopwatch = [Diagnostics.Stopwatch]::StartNew()
                             while ($true) {
@@ -365,7 +365,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     if (-not $process.HasExited) {
                                         $process.Kill()
                                         if (-not $process.WaitForExit(10000)) {
-                                            throw '安装进程被终止后仍未退出（10 秒超时）。'
+                                            throw 'The installer process did not exit within 10 seconds after termination.'
                                         }
                                     }
                                     return [pscustomobject]@{ kind = 'result'; exitCode = $null; timedOut = $true }
@@ -376,7 +376,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                 }
                                 [pscustomobject]@{
                                     kind = 'progress'
-                                    message = "安装程序仍在运行，已等待 $([int]$stopwatch.Elapsed.TotalMinutes) 分钟。"
+                                    message = "Installer is still running; waited $([int]$stopwatch.Elapsed.TotalMinutes) minute(s)."
                                 }
                             }
                             return [pscustomobject]@{ kind = 'result'; exitCode = $process.ExitCode; timedOut = $false }
@@ -395,18 +395,18 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 $result.exitCode = $installResult.exitCode
                 $result.timedOut = [bool]$installResult.timedOut
                 if ($null -ne $result.exitCode) {
-                    Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"
+                    Write-InstallProgress "Installer exited with code $($result.exitCode)."
                 } elseif ($installResult.error) {
-                    Write-InstallProgress "交互安装未完成：$($installResult.error)"
+                    Write-InstallProgress "Interactive installation did not complete: $($installResult.error)"
                 }
                 $result.success = -not $result.timedOut -and $result.exitCode -in @(0, 1641, 3010)
                 if ($payload.InstallerMode -eq 'interactiveWizard') {
                     $result.success = $result.success -and [bool]$installResult.success
                 }
                 if ($result.timedOut) {
-                    $result.error = '安装程序运行超过 2 小时，已终止。'
+                    $result.error = 'Installer timed out after 2 hours and was terminated.'
                 } elseif (-not $result.success) {
-                    $result.error = if ($installResult.error) { [string]$installResult.error } else { "安装程序退出代码 $($result.exitCode)。" }
+                    $result.error = if ($installResult.error) { [string]$installResult.error } else { "Installer exited with code $($result.exitCode)." }
                 }
             }
         } catch {
@@ -415,7 +415,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             if ($session) {
                 if ($remoteDirectory -and $result.exitCode -ne 1641) {
                     try {
-                        Write-InstallProgress 'PS> Remove-Item -LiteralPath <目标机临时目录>'
+                        Write-InstallProgress 'PS> Remove-Item -LiteralPath <target temporary directory>'
                         Invoke-Command -Session $session -ScriptBlock {
                             param([string]$Directory)
                             $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -431,12 +431,12 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                     Start-Sleep -Milliseconds 500
                                 }
                             }
-                            throw "等待目标机临时目录释放超时（15 秒）：$lastCleanupError"
+                            throw "Timed out waiting 15 seconds for the target temporary directory to be released: $lastCleanupError"
                         } -ArgumentList $remoteDirectory -ErrorAction Stop
-                        Write-InstallProgress '目标机临时文件已清理。'
+                        Write-InstallProgress 'Temporary files removed from the target.'
                     } catch {
                         $result.success = $false
-                        $cleanupError = "无法清理目标服务器上的安装临时文件：$($_.Exception.Message)"
+                        $cleanupError = "Could not remove temporary files from the target server: $($_.Exception.Message)"
                         $result.error = if ($result.error) {
                             "$($result.error)；$cleanupError"
                         } else {
@@ -449,10 +449,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         }
         if (-not $result.success) {
             if (-not $result.error) {
-                $result.error = '远程执行未成功，未提供错误详情。'
+                $result.error = 'Remote execution failed without providing error details.'
             }
             $result.error = Protect-InstallError ([string]$result.error)
-            Write-InstallProgress "失败详情：$($result.error)"
+            Write-InstallProgress "Failure details: $($result.error)"
         }
         [Console]::Out.WriteLine((ConvertTo-Json -InputObject $result -Compress -Depth 5))
         if (-not $result.success) {
@@ -556,7 +556,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
 
             if (!process.Start())
             {
-                return RemoteExecutionResult.Failed("无法启动 Windows PowerShell。");
+                return RemoteExecutionResult.Failed("Could not start Windows PowerShell.");
             }
 
             var outputTask = ReadPowerShellOutputAsync(process.StandardOutput, progressCallback, payload.ValuesJson);
@@ -583,7 +583,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                     }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                return RemoteExecutionResult.Failed("远程操作超时。");
+                return RemoteExecutionResult.Failed("The remote operation timed out.");
             }
 
             await Task.WhenAll(outputTask, errorTask).WaitAsync(TimeSpan.FromSeconds(10));
@@ -605,11 +605,11 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 errorDetail = errorDetail[..2000] + "…";
             }
             var errorMessage = process.ExitCode == 0
-                ? "远程操作没有返回有效结果。"
-                : $"PowerShell 远程操作失败，退出代码 {process.ExitCode}。";
+                ? "The remote operation did not return a valid result."
+                : $"The PowerShell remote operation failed with exit code {process.ExitCode}.";
             if (errorDetail.Length > 0)
             {
-                errorMessage += $" 错误详情：{errorDetail}";
+                errorMessage += $" Error details: {errorDetail}";
             }
             return RemoteExecutionResult.Failed(
                 errorMessage);
@@ -634,7 +634,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                     property.Value.ValueKind == JsonValueKind.String &&
                     property.Value.GetString() is { Length: > 0 } password)
                 {
-                    return text.Replace(password, "[已脱敏]", StringComparison.Ordinal);
+                    return text.Replace(password, "[REDACTED]", StringComparison.Ordinal);
                 }
             }
         }
@@ -688,7 +688,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             {
                 var message = RedactPassword(line, valuesJson);
                 if (message.Length > 2000) message = message[..2000] + "…";
-                await progressCallback($"PowerShell 错误: {message}");
+                await progressCallback($"PowerShell error: {message}");
             }
         }
         return output.ToString();

@@ -39,7 +39,7 @@ $matchedFieldKeys = [System.Collections.Generic.HashSet[string]]::new([StringCom
 function Assert-RequiredFieldsMatched {
     $missing = @($fieldMap.Values | Where-Object { -not $matchedFieldKeys.Contains($_) })
     if ($missing.Count -gt 0) {
-        throw "安装向导提前结束，以下字段未匹配：$($missing -join ', ')"
+        throw "The setup wizard ended before these fields were matched: $($missing -join ', ')"
     }
 }
 
@@ -80,7 +80,7 @@ function Get-SetupWindow {
                 }
             }
         } catch {
-            Write-TaskProgress "读取安装进程树失败：$($_.Exception.Message)"
+            Write-TaskProgress "Could not read the installer process tree: $($_.Exception.Message)"
         }
     }
 
@@ -99,7 +99,7 @@ function Get-SetupWindow {
                 return $window
             }
             if ($script:unmatchedSetupProcessIds.Add($windowProcessId)) {
-                Write-TaskProgress "发现 Setup 窗口 PID=$windowProcessId，但暂未关联到安装进程 PID=$($installerProcess.Id)。"
+                Write-TaskProgress "Found Setup window PID=$windowProcessId, but it is not yet associated with installer PID=$($installerProcess.Id)."
             }
         }
     }
@@ -189,7 +189,7 @@ function Set-WizardWindowFocus {
 
     $shell = New-Object -ComObject WScript.Shell
     if (-not $shell.AppActivate([int]$Window.Current.ProcessId)) {
-        throw "无法激活安装向导窗口。UI Automation SetFocus 错误：$focusError"
+        throw "Could not activate the setup wizard window. UI Automation SetFocus error: $focusError"
     }
 }
 
@@ -210,7 +210,7 @@ function Invoke-WizardButton {
 
     $shell = New-Object -ComObject WScript.Shell
     if (-not $shell.AppActivate($WindowTitle)) {
-        throw "无法激活安装向导，不能点击 $($Button.Current.Name)。"
+        throw "Could not activate the setup wizard to click $($Button.Current.Name)."
     }
 
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
@@ -218,7 +218,7 @@ function Invoke-WizardButton {
 
 try {
     [System.IO.File]::WriteAllText($startedPath, 'started', $utf8)
-    Write-TaskProgress '交互式安装任务已启动。'
+    Write-TaskProgress 'Interactive installation task started.'
 
     $installerProcess = Start-Process -FilePath ([string]$payload.installerPath) -PassThru
     [void]$script:installerProcessIds.Add([int]$installerProcess.Id)
@@ -238,7 +238,7 @@ try {
             $result.exitCode = $installerProcess.ExitCode
             Assert-RequiredFieldsMatched
             if ($result.exitCode -notin @(0, 1641, 3010)) {
-                throw "安装程序在显示向导前退出，退出代码：$($result.exitCode)。"
+                throw "The installer exited before displaying the wizard. Exit code: $($result.exitCode)."
             }
             $result.success = $true
             break
@@ -247,22 +247,22 @@ try {
             $null -eq $window -and
             ([DateTime]::UtcNow - $lastWindowWaitProgressAt).TotalSeconds -ge 10
         ) {
-            Write-TaskProgress "等待识别安装向导窗口（安装进程 PID=$($installerProcess.Id)）。"
+            Write-TaskProgress "Waiting to identify the setup wizard window (installer PID=$($installerProcess.Id))."
             $lastWindowWaitProgressAt = [DateTime]::UtcNow
         }
     }
 
     if (-not $result.success -and $null -eq $window) {
-        throw "120 秒内未识别到安装向导窗口。安装进程 PID=$($installerProcess.Id)，请检查目标桌面是否解锁，以及进度日志中的 Setup 窗口 PID。"
+        throw "The setup wizard window was not identified within 120 seconds. Installer PID=$($installerProcess.Id). Check that the target desktop is unlocked and review the Setup window PID in the progress log."
     }
 
-    Write-TaskProgress "已识别安装向导窗口：$($window.Current.Name)（PID=$($window.Current.ProcessId)）。"
+    Write-TaskProgress "Setup wizard window identified: $($window.Current.Name) (PID=$($window.Current.ProcessId))."
     $pageNumber = 1
     $installClicked = $false
 
     while (-not $result.success -and [DateTime]::UtcNow -lt $deadline) {
         if (-not $installClicked) {
-            Write-TaskProgress "正在检查第 $pageNumber 页的安装向导控件。"
+            Write-TaskProgress "Checking setup wizard page $pageNumber."
         }
         $window = Get-SetupWindow
         if ($null -eq $window) {
@@ -271,7 +271,7 @@ try {
                 Assert-RequiredFieldsMatched
                 $result.success = $result.exitCode -in @(0, 1641, 3010)
                 if (-not $result.success) {
-                    $result.error = "安装程序退出代码 $($result.exitCode)。"
+                    $result.error = "Installer exited with code $($result.exitCode)."
                 }
                 break
             }
@@ -317,11 +317,11 @@ try {
             $field = $matchedFields[$index]
             $valueProperty = $payload.values.PSObject.Properties[$field.Key]
             if ($null -eq $valueProperty) {
-                throw "任务缺少字段 '$($field.Key)'，无法填写 '$($field.Label)'。"
+                throw "Task is missing field '$($field.Key)', required to fill '$($field.Label)'."
             }
             $value = [string]$valueProperty.Value
 
-            Write-TaskProgress "正在填写：$($field.Label)"
+            Write-TaskProgress "Filling: $($field.Label)"
             $edit = $null
             $bestDistance = [double]::PositiveInfinity
             foreach ($candidate in $editElements) {
@@ -344,7 +344,7 @@ try {
                 $edit = $editElements[0]
             }
             if ($null -eq $edit) {
-                throw "找不到字段 '$($field.Label)' 对应的输入框，已停止以避免误填其他字段。"
+                throw "Could not find the input for '$($field.Label)'. Stopped to avoid filling the wrong field."
             }
 
             $valuePattern = $null
@@ -352,12 +352,12 @@ try {
                 [System.Windows.Automation.ValuePattern]::Pattern,
                 [ref]$valuePattern
             )) {
-                throw "字段 '$($field.Label)' 的输入框不支持自动填写。"
+                throw "The input for '$($field.Label)' does not support automated entry."
             }
             $valuePattern.SetValue($value)
             [void]$usedEditIds.Add(($edit.GetRuntimeId() -join '.'))
             [void]$matchedFieldKeys.Add($field.Key)
-            Write-TaskProgress "已填写：$($field.Label)"
+            Write-TaskProgress "Filled: $($field.Label)"
         }
 
         $finishButton = Get-WizardButton -Elements $elements -Name 'Finish'
@@ -366,39 +366,39 @@ try {
 
         if ($null -ne $finishButton) {
             Assert-RequiredFieldsMatched
-            Write-TaskProgress '安装向导已到达 Finish 页面，正在点击 Finish。'
+            Write-TaskProgress 'The setup wizard reached the Finish page. Clicking Finish.'
             Invoke-WizardButton -Button $finishButton -WindowTitle $window.Current.Name
             if (-not $installerProcess.WaitForExit(60000)) {
-                throw '已点击 Finish，但安装程序未在 60 秒内退出。'
+                throw 'The installer did not exit within 60 seconds after Finish was clicked.'
             }
             $result.exitCode = $installerProcess.ExitCode
             Assert-RequiredFieldsMatched
             $result.success = $result.exitCode -in @(0, 1641, 3010)
             if (-not $result.success) {
-                $result.error = "安装程序退出代码 $($result.exitCode)。"
+                $result.error = "Installer exited with code $($result.exitCode)."
             } else {
-                Write-TaskProgress '安装向导已完成。'
+                Write-TaskProgress 'Setup wizard completed.'
             }
             break
         }
 
         if ($null -ne $installButton) {
             Assert-RequiredFieldsMatched
-            Write-TaskProgress '已到达安装页面，正在点击 Install。'
+            Write-TaskProgress 'Reached the installation page. Clicking Install.'
             Invoke-WizardButton -Button $installButton -WindowTitle $window.Current.Name
             $installClicked = $true
-            Write-TaskProgress 'Install 已点击，等待安装完成...'
+            Write-TaskProgress 'Install clicked; waiting for installation to finish...'
             Start-Sleep -Seconds 1
             continue
         }
 
         if ($null -ne $nextButton) {
             if ($matchedFields.Count -eq 0) {
-                Write-TaskProgress "第 $pageNumber 页没有匹配的预设字段，保留默认值。"
+                Write-TaskProgress "Page $pageNumber has no matching preset fields; keeping the defaults."
             }
             Invoke-WizardButton -Button $nextButton -WindowTitle $window.Current.Name
             if (-not (Wait-ForPageChange -PreviousSignature $signature)) {
-                throw "第 $pageNumber 页点击 Next 后 10 秒内未检测到页面变化。"
+                throw "No page change detected within 10 seconds after clicking Next on page $pageNumber."
             }
             $pageNumber++
             continue
@@ -409,12 +409,12 @@ try {
             continue
         }
 
-        throw '向导页面没有可识别的 Next、Install 或 Finish 按钮。'
+        throw 'The wizard page has no recognized Next, Install, or Finish button.'
     }
 
     if (-not $result.success -and [DateTime]::UtcNow -ge $deadline) {
         $result.timedOut = $true
-        $result.error = '交互式安装超过 2 小时，已超时。'
+        $result.error = 'Interactive installation timed out after 2 hours.'
     }
 }
 catch {
@@ -429,7 +429,7 @@ finally {
                 if ($windowProcess -and -not $windowProcess.HasExited) {
                     $windowProcess.Kill()
                     if (-not $windowProcess.WaitForExit(10000)) {
-                        throw "安装向导进程 $($script:setupWindowProcessId) 在 10 秒内未能退出。"
+                        throw "Setup wizard process $($script:setupWindowProcessId) did not exit within 10 seconds."
                     }
                 }
             } catch {
@@ -440,7 +440,7 @@ finally {
             if (-not $installerProcess.HasExited) {
                 $installerProcess.Kill()
                 if (-not $installerProcess.WaitForExit(10000)) {
-                    throw "安装启动进程 $($installerProcess.Id) 在 10 秒内未能退出。"
+                    throw "Installer launcher process $($installerProcess.Id) did not exit within 10 seconds."
                 }
             }
         } catch {
@@ -451,7 +451,7 @@ finally {
             }
         }
         if ($stopError) {
-            $stopError = "无法关闭失败的安装进程：$stopError"
+            $stopError = "Could not stop the failed installer process: $stopError"
             $result.error = if ($result.error) {
                 "$($result.error)；$stopError"
             } else {

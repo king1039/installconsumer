@@ -8,6 +8,7 @@ namespace InstallConsumer.Endpoints;
 
 public static class AccountEndpoints
 {
+    private const string DefaultNewUserPassword = "12345678";
     private static readonly (string Salt, string Hash) DummyCredential = PasswordCredentials.Create(Guid.NewGuid().ToString());
 
     public static void MapAccountEndpoints(this WebApplication app)
@@ -27,7 +28,7 @@ public static class AccountEndpoints
         var password = request.Password ?? "";
         if (password.Length > 128)
         {
-            return Results.Json(new { error = "用户名或密码错误。" }, statusCode: 401);
+            return Results.Json(new { error = "Invalid username or password." }, statusCode: 401);
         }
 
         var user = await store.ReadAsync(state => state.Users.FirstOrDefault(
@@ -37,7 +38,7 @@ public static class AccountEndpoints
             : PasswordCredentials.Verify(password, user.PasswordSalt, user.PasswordHash);
         if (user is null || !validPassword)
         {
-            return Results.Json(new { error = "用户名或密码错误。" }, statusCode: 401);
+            return Results.Json(new { error = "Invalid username or password." }, statusCode: 401);
         }
 
         await context.SignInAsync(
@@ -76,20 +77,20 @@ public static class AccountEndpoints
         var newPassword = request.NewPassword ?? "";
         if (newPassword.Length is < 8 or > 128)
         {
-            return Results.Json(new { error = "新密码长度必须为 8 到 128 个字符。" }, statusCode: 400);
+            return Results.Json(new { error = "The new password must be between 8 and 128 characters." }, statusCode: 400);
         }
 
         var result = await store.MutateAsync(state =>
         {
             var user = state.Users.FirstOrDefault(item => item.Id == userId);
-            if (user is null) return new ChangePasswordResult(null, "当前账号不存在。");
+            if (user is null) return new ChangePasswordResult(null, "The current account does not exist.");
             if (!PasswordCredentials.Verify(currentPassword, user.PasswordSalt, user.PasswordHash))
             {
-                return new ChangePasswordResult(null, "当前密码不正确。");
+                return new ChangePasswordResult(null, "The current password is incorrect.");
             }
             if (PasswordCredentials.Verify(newPassword, user.PasswordSalt, user.PasswordHash))
             {
-                return new ChangePasswordResult(null, "新密码不能与当前密码相同。");
+                return new ChangePasswordResult(null, "The new password must be different from the current password.");
             }
 
             var (salt, hash) = PasswordCredentials.Create(newPassword);
@@ -101,7 +102,7 @@ public static class AccountEndpoints
         });
         if (result.Error is not null || result.User is null)
         {
-            return Results.Json(new { error = result.Error ?? "密码修改失败。" }, statusCode: 400);
+            return Results.Json(new { error = result.Error ?? "Password change failed." }, statusCode: 400);
         }
 
         await context.SignInAsync(
@@ -123,24 +124,19 @@ public static class AccountEndpoints
     private static async Task<IResult> CreateUser(CreateUserRequest request, PortalStateStore store)
     {
         var username = request.Username?.Trim() ?? "";
-        var password = request.Password ?? "";
         if (username.Length is < 3 or > 64 ||
             username.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or '-')))
         {
-            return Results.Json(new { error = "用户名须为 3 到 64 位字母、数字、点、下划线或连字符。" }, statusCode: 400);
-        }
-        if (password.Length is < 8 or > 128)
-        {
-            return Results.Json(new { error = "初始密码长度必须为 8 到 128 个字符。" }, statusCode: 400);
+            return Results.Json(new { error = "Username must be 3 to 64 characters and may contain only letters, numbers, periods, underscores, and hyphens." }, statusCode: 400);
         }
 
         var result = await store.MutateAsync(state =>
         {
             if (state.Users.Any(user => string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase)))
             {
-                return new CreateUserResult(null, "该用户名已存在。");
+                return new CreateUserResult(null, "That username already exists.");
             }
-            var (salt, hash) = PasswordCredentials.Create(password);
+            var (salt, hash) = PasswordCredentials.Create(DefaultNewUserPassword);
             var user = new UserRecord
             {
                 Id = Guid.NewGuid().ToString(),
@@ -149,7 +145,8 @@ public static class AccountEndpoints
                 PasswordHash = hash,
                 SecurityStamp = Guid.NewGuid().ToString(),
                 CreatedAt = DateTimeOffset.UtcNow.ToString("O"),
-                IsAdmin = false
+                IsAdmin = false,
+                MustChangePassword = true
             };
             state.Users.Add(user);
             return new CreateUserResult(PublicUser(user), null);
@@ -165,11 +162,11 @@ public static class AccountEndpoints
         var result = await store.MutateAsync(state =>
         {
             var user = state.Users.FirstOrDefault(item => item.Id == id);
-            if (user is null) return new DeleteUserResult(404, "找不到该用户。");
-            if (user.Id == currentUserId) return new DeleteUserResult(409, "不能删除当前登录账号。");
+            if (user is null) return new DeleteUserResult(404, "User not found.");
+            if (user.Id == currentUserId) return new DeleteUserResult(409, "You cannot delete the account you are signed in with.");
             if (user.IsAdmin && state.Users.Count(item => item.IsAdmin) <= 1)
             {
-                return new DeleteUserResult(409, "不能删除最后一个管理员。");
+                return new DeleteUserResult(409, "The last administrator cannot be deleted.");
             }
             state.Users.Remove(user);
             return new DeleteUserResult(0, null);

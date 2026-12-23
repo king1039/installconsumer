@@ -63,7 +63,7 @@ public sealed record TaskLogEntry(string Timestamp, string Message);
 
 public sealed record CreateServerRequest(string? Name);
 public sealed record LoginRequest(string? Username, string? Password);
-public sealed record CreateUserRequest(string? Username, string? Password);
+public sealed record CreateUserRequest(string? Username);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 public sealed record InstallTaskRequest(
     string? ServerId,

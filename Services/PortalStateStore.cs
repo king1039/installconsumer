@@ -85,7 +85,7 @@ public sealed class PortalStateStore
                 {
                     task.Status = "failed";
                     task.FinishedAt = DateTimeOffset.UtcNow.ToString("O");
-                    task.Error = "系统已切换为 WinRM 远程安装，旧任务未自动执行，请确认后重新提交。";
+                    task.Error = "The system has switched to WinRM remote installation. The old task was not executed automatically; verify the target and submit it again.";
                     task.Values = null;
                 }
                 state.ExecutionMode = "winrm";
@@ -95,7 +95,7 @@ public sealed class PortalStateStore
             {
                 task.Status = "failed";
                 task.FinishedAt = DateTimeOffset.UtcNow.ToString("O");
-                task.Error = "门户进程重启时安装状态中断，请先检查目标服务器后再重试。";
+                task.Error = "The installation was interrupted when the portal restarted. Check the target server before retrying.";
                 task.Values = null;
                 shouldWrite = true;
             }

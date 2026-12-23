@@ -50,12 +50,12 @@ builder.Services
         options.Events.OnRedirectToLogin = context =>
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            return context.Response.WriteAsJsonAsync(new { error = "请先登录。" });
+            return context.Response.WriteAsJsonAsync(new { error = "Please sign in first." });
         };
         options.Events.OnRedirectToAccessDenied = context =>
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            return context.Response.WriteAsJsonAsync(new { error = "当前账号没有此操作权限。" });
+            return context.Response.WriteAsJsonAsync(new { error = "Your account is not authorized to perform this action." });
         };
         options.Events.OnValidatePrincipal = async context =>
         {
@@ -92,7 +92,7 @@ if (!app.Environment.IsDevelopment())
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
         app.Logger.LogError(exception, "Unhandled request failure.");
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        await context.Response.WriteAsJsonAsync(new { error = "服务器处理请求失败。" });
+        await context.Response.WriteAsJsonAsync(new { error = "The server could not process the request." });
     }));
     app.UseHsts();
     app.UseHttpsRedirection();
@@ -111,7 +111,7 @@ app.Use(async (context, next) =>
             if (context.User.Identity?.IsAuthenticated != true)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await context.Response.WriteAsJsonAsync(new { error = "请先登录。" });
+                await context.Response.WriteAsJsonAsync(new { error = "Please sign in first." });
                 return;
             }
             var mustChangePassword = context.User.HasClaim("must_change_password", "true");
@@ -122,7 +122,7 @@ app.Use(async (context, next) =>
             if (mustChangePassword && !allowedDuringPasswordChange)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new { error = "请先修改初始密码，再使用管理功能。" });
+                await context.Response.WriteAsJsonAsync(new { error = "Change your temporary password before using the portal." });
                 return;
             }
             var isAdminOnlyOperation =
@@ -133,7 +133,7 @@ app.Use(async (context, next) =>
             if (isAdminOnlyOperation && !context.User.IsInRole("admin"))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new { error = "当前账号没有执行此管理操作的权限。" });
+                await context.Response.WriteAsJsonAsync(new { error = "Your account is not authorized to perform this administrative action." });
                 return;
             }
             context.Items["authenticatedUser"] = context.User.Identity.Name;
@@ -162,14 +162,14 @@ app.MapPost("/api/servers", async (
     var name = request.Name?.Trim() ?? "";
     if (!WindowsRemoteExecutor.IsValidTarget(name))
     {
-        return Results.Json(new { error = "请输入有效的 Windows 主机名或 FQDN；Kerberos WinRM 不接受 IP 地址。" }, statusCode: 400);
+        return Results.Json(new { error = "Enter a valid Windows hostname or FQDN. Kerberos WinRM does not support IP addresses." }, statusCode: 400);
     }
 
     var exists = await store.ReadAsync(state => state.Servers.Any(server =>
         string.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase)));
     if (exists)
     {
-        return Results.Json(new { error = "该 Server 名称已存在。" }, statusCode: 409);
+        return Results.Json(new { error = "A server with that name already exists." }, statusCode: 409);
     }
 
     RemoteExecutionResult connection;
@@ -179,13 +179,13 @@ app.MapPost("/api/servers", async (
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
     {
-        return Results.Json(new { error = $"无法启动 WinRM 连接测试：{exception.Message}" }, statusCode: 502);
+        return Results.Json(new { error = $"Could not start the WinRM connection test: {exception.Message}" }, statusCode: 502);
     }
     if (!connection.Success || connection.MachineName is null)
     {
         return Results.Json(new
         {
-            error = connection.Error ?? "WinRM 连接失败。",
+            error = connection.Error ?? "WinRM connection failed.",
             machineName = connection.MachineName
         }, statusCode: 502);
     }
@@ -210,7 +210,7 @@ app.MapPost("/api/servers", async (
     });
     if (!added)
     {
-        return Results.Json(new { error = "该 Server 名称已存在。" }, statusCode: 409);
+        return Results.Json(new { error = "A server with that name already exists." }, statusCode: 409);
     }
     return Results.Json(new { server = PublicServer(server) }, statusCode: 201);
 });
@@ -222,10 +222,10 @@ app.MapPost("/api/servers/{id}/test", async (
     HttpContext context) =>
 {
     var server = await store.ReadAsync(state => state.Servers.FirstOrDefault(item => item.Id == id));
-    if (server is null) return Results.Json(new { error = "找不到该 Server。" }, statusCode: 404);
+    if (server is null) return Results.Json(new { error = "Server not found." }, statusCode: 404);
     if (!WindowsRemoteExecutor.IsValidTarget(server.Name))
     {
-        return Results.Json(new { error = "服务器名称无效，请删除后重新添加有效的 Windows 主机名。" }, statusCode: 400);
+        return Results.Json(new { error = "The server name is invalid. Delete it and add a valid Windows hostname." }, statusCode: 400);
     }
 
     RemoteExecutionResult result;
@@ -235,7 +235,7 @@ app.MapPost("/api/servers/{id}/test", async (
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
     {
-        result = RemoteExecutionResult.Failed($"无法启动 WinRM 连接测试：{exception.Message}");
+        result = RemoteExecutionResult.Failed($"Could not start the WinRM connection test: {exception.Message}");
     }
     await store.MutateAsync(state =>
     {
@@ -249,7 +249,7 @@ app.MapPost("/api/servers/{id}/test", async (
     });
     return result.Success
         ? Results.Json(new { machineName = result.MachineName })
-        : Results.Json(new { error = result.Error ?? "WinRM 连接失败。" }, statusCode: 502);
+        : Results.Json(new { error = result.Error ?? "WinRM connection failed." }, statusCode: 502);
 });
 
 app.MapDelete("/api/servers/{id}", async (string id, PortalStateStore store) =>
@@ -257,10 +257,10 @@ app.MapDelete("/api/servers/{id}", async (string id, PortalStateStore store) =>
     var result = await store.MutateAsync(state =>
     {
         var server = state.Servers.FirstOrDefault(item => item.Id == id);
-        if (server is null) return new DeleteResult(404, "找不到该 Server。");
+        if (server is null) return new DeleteResult(404, "Server not found.");
         if (ActiveFor(state, task => task.ServerId == server.Id))
         {
-            return new DeleteResult(409, "该 Server 仍有排队或执行中的任务，暂时不能删除。");
+            return new DeleteResult(409, "This server cannot be deleted while tasks are queued or running.");
         }
         state.Servers.Remove(server);
         return new DeleteResult(0, null);
@@ -285,24 +285,24 @@ app.MapPost("/api/apps", async (HttpContext context, PortalStateStore store) =>
 {
     if (!context.Request.HasFormContentType)
     {
-        return Results.Json(new { error = "请选择 EXE 文件。" }, statusCode: 400);
+        return Results.Json(new { error = "Select an EXE file." }, statusCode: 400);
     }
 
     var form = await context.Request.ReadFormAsync();
     var file = form.Files.GetFile("exe");
     if (file is null)
     {
-        return Results.Json(new { error = "请选择 EXE 文件。" }, statusCode: 400);
+        return Results.Json(new { error = "Select an EXE file." }, statusCode: 400);
     }
     if (file.Length > maxUploadBytes)
     {
-        return Results.Json(new { error = "文件超过上传大小限制。" }, statusCode: 413);
+        return Results.Json(new { error = "The file exceeds the upload size limit." }, statusCode: 413);
     }
 
     var originalName = Path.GetFileName(file.FileName);
     if (!string.Equals(Path.GetExtension(originalName), ".exe", StringComparison.OrdinalIgnoreCase))
     {
-        return Results.Json(new { error = "只允许上传 .exe 文件。" }, statusCode: 400);
+        return Results.Json(new { error = "Only .exe files can be uploaded." }, statusCode: 400);
     }
 
     var record = new AppRecord
@@ -346,10 +346,10 @@ app.MapDelete("/api/apps/{id}", async (string id, PortalStateStore store) =>
     var result = await store.MutateAsync(state =>
     {
         var record = state.Apps.FirstOrDefault(item => item.Id == id);
-        if (record is null) return new DeleteAppResult(404, "找不到该 EXE 文件。");
+        if (record is null) return new DeleteAppResult(404, "EXE file not found.");
         if (ActiveFor(state, task => task.AppId == record.Id))
         {
-            return new DeleteAppResult(409, "该 EXE 仍有关联的排队或执行中任务，暂时不能删除。");
+            return new DeleteAppResult(409, "This EXE cannot be deleted while associated tasks are queued or running.");
         }
         state.Apps.Remove(record);
         return new DeleteAppResult(0, null, record.StoredName);
@@ -379,7 +379,7 @@ app.MapGet("/api/tasks", async (PortalStateStore store) =>
         .Select(task => new
         {
             task.Id,
-            ServerName = state.Servers.FirstOrDefault(server => server.Id == task.ServerId)?.Name ?? "已删除的 Server",
+            ServerName = state.Servers.FirstOrDefault(server => server.Id == task.ServerId)?.Name ?? "Deleted server",
             task.AppName,
             task.SubmittedBy,
             task.Status,
@@ -410,30 +410,30 @@ app.MapPost("/api/install-tasks", async (InstallTaskRequest request, HttpContext
         var maxLength = field == "password" ? 2048 : 512;
         if (value.Length > maxLength)
         {
-            return Results.Json(new { error = $"字段 {field} 的内容无效或过长。" }, statusCode: 400);
+            return Results.Json(new { error = $"The value for {field} is invalid or too long." }, statusCode: 400);
         }
     }
     if (string.IsNullOrWhiteSpace(values["installName"]))
     {
-        return Results.Json(new { error = "请输入安装后的名称。" }, statusCode: 400);
+        return Results.Json(new { error = "Enter an installation name." }, statusCode: 400);
     }
 
     var result = await store.MutateAsync(state =>
     {
         var server = state.Servers.FirstOrDefault(item => item.Id == request.ServerId);
         var installer = state.Apps.FirstOrDefault(item => item.Id == request.AppId);
-        if (server is null) return new InstallTaskResult(null, "请选择有效的 Server。");
-        if (installer is null) return new InstallTaskResult(null, "请选择有效的 EXE 文件。");
+        if (server is null) return new InstallTaskResult(null, "Select a valid server.");
+        if (installer is null) return new InstallTaskResult(null, "Select a valid EXE file.");
         var task = new TaskRecord
         {
             Id = Guid.NewGuid().ToString(),
             ServerId = server.Id,
             AppId = installer.Id,
             AppName = installer.Name,
-            SubmittedBy = context.User.Identity?.Name ?? "未知用户",
+            SubmittedBy = context.User.Identity?.Name ?? "Unknown user",
             Status = "queued",
             CreatedAt = UtcNow(),
-            Logs = [new TaskLogEntry(UtcNow(), "任务已提交，等待后台执行。")],
+            Logs = [new TaskLogEntry(UtcNow(), "Task submitted; waiting for a worker.")],
             Values = values
         };
         state.Tasks.Add(task);

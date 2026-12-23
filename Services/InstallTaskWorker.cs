@@ -40,7 +40,7 @@ public sealed class InstallTaskWorker(
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
-                    result = RemoteExecutionResult.Failed("门户停止时安装任务被中断，请检查目标服务器后再重试。");
+                    result = RemoteExecutionResult.Failed("The installation task was interrupted when the portal stopped. Check the target server before retrying.");
                 }
                 catch (Exception exception)
                 {
@@ -77,19 +77,19 @@ public sealed class InstallTaskWorker(
             var storedName = installer?.StoredName ?? "";
             if (server is null || installer is null || Path.GetFileName(storedName) != storedName)
             {
-                FailQueuedTask(task, "目标服务器或安装包不存在。");
+                FailQueuedTask(task, "The target server or installer package does not exist.");
                 return null;
             }
             if (!WindowsRemoteExecutor.IsValidTarget(server.Name))
             {
-                FailQueuedTask(task, "目标服务器名称无效，请删除后重新添加有效的 Windows 主机名。");
+                FailQueuedTask(task, "The target server name is invalid. Delete it and add a valid Windows hostname.");
                 return null;
             }
 
             var packagePath = Path.Combine(store.UploadDirectory, storedName);
             if (!File.Exists(packagePath))
             {
-                FailQueuedTask(task, "服务器上的安装包文件不存在。");
+                FailQueuedTask(task, "The installer package file does not exist on the server.");
                 return null;
             }
 
@@ -104,7 +104,7 @@ public sealed class InstallTaskWorker(
                         .FirstOrDefault(match => !AllowedPlaceholders.Contains(match.Groups[1].Value));
                     if (invalidPlaceholder is not null)
                     {
-                        FailQueuedTask(task, "安装包参数模板包含不支持的占位符。");
+                        FailQueuedTask(task, "The installer argument template contains an unsupported placeholder.");
                         return null;
                     }
                     arguments.Add(Regex.Replace(template, @"\{([^{}]+)\}", match =>
@@ -113,14 +113,14 @@ public sealed class InstallTaskWorker(
             }
             else if (installer.ExecutionMode != "interactiveWizard")
             {
-                FailQueuedTask(task, "安装包执行方式无效。");
+                FailQueuedTask(task, "The installer execution mode is invalid.");
                 return null;
             }
 
             task.Status = "running";
             task.StartedAt = UtcNow();
             task.Values = null;
-            AddLog(task, "后台执行器已领取任务。");
+            AddLog(task, "The background worker claimed the task.");
             return new InstallWorkItem(
                 task.Id,
                 server.Id,
@@ -142,12 +142,12 @@ public sealed class InstallTaskWorker(
             task.ExitCode = result.ExitCode;
             var error = result.Error is { Length: > 0 } message
                 ? message[..Math.Min(message.Length, 2000)]
-                : "未提供详细错误信息。";
+                : "No error details were provided.";
             task.Error = result.Success ? null : error;
             task.Values = null;
             AddLog(task, result.Success
-                ? $"安装完成，退出代码：{result.ExitCode?.ToString() ?? "无"}。"
-                : $"安装失败详情：{error.Replace("\r", " ").Replace("\n", " ")}");
+                ? $"Installation completed with exit code {result.ExitCode?.ToString() ?? "none"}."
+                : $"Installation failed: {error.Replace("\r", " ").Replace("\n", " ")}");
 
             var server = state.Servers.FirstOrDefault(item => item.Id == work.ServerId);
             if (server is not null)
@@ -175,7 +175,7 @@ public sealed class InstallTaskWorker(
         task.FinishedAt = UtcNow();
         task.Error = error;
         task.Values = null;
-        AddLog(task, $"任务未能启动：{error}");
+        AddLog(task, $"The task could not be started: {error}");
     }
 
     private static void AddLog(TaskRecord task, string message)
