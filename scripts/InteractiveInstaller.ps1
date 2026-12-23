@@ -17,6 +17,18 @@ public static class WizardMouse
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
 }
 "@
 
@@ -177,16 +189,31 @@ function Get-WizardButton {
         [string]$Name
     )
 
+    $fallbackButton = $null
+    $buttonWithoutBounds = $null
     foreach ($element in $Elements) {
         if (
             $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+            -not $element.Current.IsOffscreen -and
+            $element.Current.IsEnabled -and
             $element.Current.Name -match "^\s*$Name\b"
         ) {
-            return $element
+            $rectangle = $element.Current.BoundingRectangle
+            if ($rectangle.Width -gt 0 -and $rectangle.Height -gt 0) {
+                return $element
+            }
+            if ($element.Current.NativeWindowHandle -ne 0 -and $null -eq $fallbackButton) {
+                $fallbackButton = $element
+            } elseif ($null -eq $buttonWithoutBounds) {
+                $buttonWithoutBounds = $element
+            }
         }
     }
 
-    return $null
+    if ($null -ne $fallbackButton) {
+        return $fallbackButton
+    }
+    return $buttonWithoutBounds
 }
 
 function Set-WizardWindowFocus {
@@ -242,6 +269,7 @@ function Invoke-WizardButton {
         }
 
         $actionStarted = $false
+        $actionMethod = $null
         $pattern = $null
         try {
             if ($currentButton.TryGetCurrentPattern(
@@ -251,6 +279,7 @@ function Invoke-WizardButton {
                 try {
                     $pattern.Invoke()
                     $actionStarted = $true
+                    $actionMethod = 'UI Automation'
                 } catch {
                     $lastError = $_.Exception.Message
                     Write-TaskProgress "Attempt $attempt/3: UI Automation could not click ${Name}: $lastError"
@@ -262,20 +291,70 @@ function Invoke-WizardButton {
         }
 
         if (-not $actionStarted) {
+            $windowHandle = [IntPtr]$currentButton.Current.NativeWindowHandle
+            if ($windowHandle -ne [IntPtr]::Zero) {
+                try {
+                    $messageResult = [IntPtr]::Zero
+                    $sendResult = [WizardMouse]::SendMessageTimeout(
+                        $windowHandle,
+                        [uint32]0x00F5,
+                        [IntPtr]::Zero,
+                        [IntPtr]::Zero,
+                        [uint32]0x0002,
+                        [uint32]1500,
+                        [ref]$messageResult
+                    )
+                    if ($sendResult -ne [IntPtr]::Zero) {
+                        $actionStarted = $true
+                        $actionMethod = 'native button click'
+                    } else {
+                        $lastError = 'The native button click timed out.'
+                    }
+                } catch {
+                    $lastError = $_.Exception.Message
+                }
+            }
+        }
+
+        if (-not $actionStarted) {
             $rectangle = $currentButton.Current.BoundingRectangle
             $x = [int]($rectangle.Left + ($rectangle.Width / 2))
             $y = [int]($rectangle.Top + ($rectangle.Height / 2))
-            if ($rectangle.Width -le 0 -or $rectangle.Height -le 0 -or -not [WizardMouse]::SetCursorPos($x, $y)) {
+            if ($rectangle.Width -gt 0 -and $rectangle.Height -gt 0 -and [WizardMouse]::SetCursorPos($x, $y)) {
+                [WizardMouse]::mouse_event([uint32]2, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
+                [WizardMouse]::mouse_event([uint32]4, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
+                $actionStarted = $true
+                $actionMethod = "screen coordinates ($x, $y)"
+            } else {
                 $lastError = 'The button has no clickable screen position.'
+            }
+        }
+
+        if (-not $actionStarted) {
+            $wizardHandle = [IntPtr]$window.Current.NativeWindowHandle
+            if ($wizardHandle -ne [IntPtr]::Zero) {
+                if ([WizardMouse]::GetForegroundWindow() -ne $wizardHandle) {
+                    [void][WizardMouse]::SetForegroundWindow($wizardHandle)
+                    Start-Sleep -Milliseconds 100
+                }
+                if ([WizardMouse]::GetForegroundWindow() -eq $wizardHandle) {
+                    [WizardMouse]::keybd_event([byte]0x0D, [byte]0, [uint32]0, [UIntPtr]::Zero)
+                    [WizardMouse]::keybd_event([byte]0x0D, [byte]0, [uint32]2, [UIntPtr]::Zero)
+                    $actionStarted = $true
+                    $actionMethod = 'Enter key'
+                } else {
+                    $lastError = 'Could not bring the setup wizard to the foreground.'
+                }
+            }
+            if (-not $actionStarted) {
                 Write-TaskProgress "Attempt $attempt/3 to click $Name failed: $lastError"
                 Start-Sleep -Seconds 1
                 continue
             }
-            [WizardMouse]::mouse_event([uint32]2, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
-            [WizardMouse]::mouse_event([uint32]4, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
-            Write-TaskProgress "Attempt $attempt/3: clicked $Name at screen coordinates ($x, $y)."
-        } else {
-            Write-TaskProgress "Attempt $attempt/3: invoked $Name."
+        }
+
+        if ($actionStarted) {
+            Write-TaskProgress "Attempt $attempt/3: activated $Name via $actionMethod."
         }
 
         if ($Name -eq 'Install') {
