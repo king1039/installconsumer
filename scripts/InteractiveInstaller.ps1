@@ -20,6 +20,9 @@ $result = [ordered]@{
     timedOut = $false
 }
 $installerProcess = $null
+$script:installerProcessIds = [System.Collections.Generic.HashSet[int]]::new()
+$script:lastProcessTreeRefresh = [DateTime]::MinValue
+$script:unmatchedSetupProcessIds = [System.Collections.Generic.HashSet[int]]::new()
 $fieldMap = [ordered]@{
     'Location Shortcut'                   = 'installName'
     'Broker-URI'                          = 'brokerUrl'
@@ -56,6 +59,30 @@ function Normalize-Label {
 }
 
 function Get-SetupWindow {
+    if (
+        $script:installerProcessIds.Count -gt 0 -and
+        ([DateTime]::UtcNow - $script:lastProcessTreeRefresh).TotalSeconds -ge 2
+    ) {
+        $script:lastProcessTreeRefresh = [DateTime]::UtcNow
+        try {
+            $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+            $foundChild = $true
+            while ($foundChild) {
+                $foundChild = $false
+                foreach ($process in $processes) {
+                    if (
+                        $script:installerProcessIds.Contains([int]$process.ParentProcessId) -and
+                        $script:installerProcessIds.Add([int]$process.ProcessId)
+                    ) {
+                        $foundChild = $true
+                    }
+                }
+            }
+        } catch {
+            Write-TaskProgress "读取安装进程树失败：$($_.Exception.Message)"
+        }
+    }
+
     $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
         [System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.Condition]::TrueCondition
@@ -63,10 +90,15 @@ function Get-SetupWindow {
 
     foreach ($window in $windows) {
         if (
-            $window.Current.ProcessId -eq $installerProcess.Id -and
             $window.Current.Name -like 'Setup -*'
         ) {
-            return $window
+            $windowProcessId = [int]$window.Current.ProcessId
+            if ($script:installerProcessIds.Contains($windowProcessId)) {
+                return $window
+            }
+            if ($script:unmatchedSetupProcessIds.Add($windowProcessId)) {
+                Write-TaskProgress "发现 Setup 窗口 PID=$windowProcessId，但暂未关联到安装进程 PID=$($installerProcess.Id)。"
+            }
         }
     }
 
@@ -135,11 +167,20 @@ try {
     Write-TaskProgress '交互式安装任务已启动。'
 
     $installerProcess = Start-Process -FilePath ([string]$payload.installerPath) -PassThru
+    [void]$script:installerProcessIds.Add([int]$installerProcess.Id)
     $deadline = [DateTime]::UtcNow.AddMilliseconds([int]$payload.timeoutMilliseconds)
+    $windowDeadline = [DateTime]::UtcNow.AddSeconds(120)
+    $lastWindowWaitProgressAt = [DateTime]::UtcNow
     $window = $null
 
-    while ($null -eq $window -and [DateTime]::UtcNow -lt $deadline) {
-        if ($installerProcess.WaitForExit(500)) {
+    while (
+        $null -eq $window -and
+        [DateTime]::UtcNow -lt $deadline -and
+        [DateTime]::UtcNow -lt $windowDeadline
+    ) {
+        $processExited = $installerProcess.WaitForExit(500)
+        $window = Get-SetupWindow
+        if ($null -eq $window -and $processExited) {
             $result.exitCode = $installerProcess.ExitCode
             Assert-RequiredFieldsMatched
             if ($result.exitCode -notin @(0, 1641, 3010)) {
@@ -148,19 +189,28 @@ try {
             $result.success = $true
             break
         }
-
-        $window = Get-SetupWindow
+        if (
+            $null -eq $window -and
+            ([DateTime]::UtcNow - $lastWindowWaitProgressAt).TotalSeconds -ge 10
+        ) {
+            Write-TaskProgress "等待识别安装向导窗口（安装进程 PID=$($installerProcess.Id)）。"
+            $lastWindowWaitProgressAt = [DateTime]::UtcNow
+        }
     }
 
     if (-not $result.success -and $null -eq $window) {
-        throw '等待安装向导窗口超时。请确认目标机上 IIS 应用程序池账号已登录且桌面未锁定。'
+        throw "120 秒内未识别到安装向导窗口。安装进程 PID=$($installerProcess.Id)，请检查目标桌面是否解锁，以及进度日志中的 Setup 窗口 PID。"
     }
 
+    Write-TaskProgress "已识别安装向导窗口：$($window.Current.Name)（PID=$($window.Current.ProcessId)）。"
     $lastSignature = $null
     $pageNumber = 1
     $installClicked = $false
 
     while (-not $result.success -and [DateTime]::UtcNow -lt $deadline) {
+        if (-not $installClicked) {
+            Write-TaskProgress "正在检查第 $pageNumber 页的安装向导控件。"
+        }
         $window = Get-SetupWindow
         if ($null -eq $window) {
             if ($installerProcess.WaitForExit(1000)) {
@@ -215,6 +265,7 @@ try {
             $value = [string]$valueProperty.Value
             [void]$matchedFieldKeys.Add($field.Key)
 
+            Write-TaskProgress "正在填写：$($field.Label)"
             [System.Windows.Forms.SendKeys]::SendWait('^a')
             if ($value.Length -gt 0) {
                 [System.Windows.Forms.Clipboard]::SetText($value)
@@ -292,7 +343,9 @@ finally {
     if (-not $result.success -and $installerProcess -and -not $installerProcess.HasExited) {
         try {
             $installerProcess.Kill()
-            $installerProcess.WaitForExit()
+            if (-not $installerProcess.WaitForExit(10000)) {
+                $result.error = '自动化失败后，安装进程在 10 秒内未能退出。'
+            }
         } catch {
             $result.error = "无法关闭失败的安装进程：$($_.Exception.Message)"
         }

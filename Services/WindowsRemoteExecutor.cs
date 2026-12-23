@@ -52,7 +52,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         $remoteDirectory = $null
         try {
             Write-InstallProgress "PS> New-PSSession -ComputerName '$($payload.Target)' -Authentication Kerberos"
-            $sessionOptions = New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 30000
+            $sessionOptions = New-PSSessionOption -OpenTimeout 15000 -OperationTimeout 300000
             $session = New-PSSession -ComputerName $payload.Target -Authentication Kerberos -SessionOption $sessionOptions -ErrorAction Stop
             $result.machineName = [string](Invoke-Command -Session $session -ScriptBlock { [Environment]::MachineName } -ErrorAction Stop)
             Write-InstallProgress "WinRM 连接成功：$($result.machineName)"
@@ -128,7 +128,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
 
                             $watch = [Diagnostics.Stopwatch]::StartNew()
                             $progressOffset = 0
+                            $lastProgressAt = [DateTime]::UtcNow
+                            $lastProgressMessage = '等待交互安装脚本启动。'
                             $started = $false
+                            $installPhaseStarted = $false
                             while ($watch.ElapsedMilliseconds -lt ($TimeoutMilliseconds + 60000)) {
                                 if (Test-Path -LiteralPath $startedPath) {
                                     $started = $true
@@ -140,6 +143,11 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                         $progressOffset = $progressText.Length
                                         foreach ($line in ($newText -split "`r?`n")) {
                                             if ($line.Length -gt 0) {
+                                                $lastProgressAt = [DateTime]::UtcNow
+                                                $lastProgressMessage = $line
+                                                if ($line -like 'Install 已点击*') {
+                                                    $installPhaseStarted = $true
+                                                }
                                                 [pscustomobject]@{ kind = 'progress'; message = $line }
                                             }
                                         }
@@ -158,6 +166,17 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                 }
                                 if (-not $started -and $watch.Elapsed.TotalSeconds -ge 30) {
                                     throw "交互安装任务未启动。请确认目标机上 IIS 应用程序池账号 '$identity' 已登录且桌面未锁定。"
+                                }
+                                if (
+                                    $started -and
+                                    -not $installPhaseStarted -and
+                                    ([DateTime]::UtcNow - $lastProgressAt).TotalSeconds -ge 60
+                                ) {
+                                    $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    if ($scheduledTask.State -eq 'Running') {
+                                        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    }
+                                    throw "交互安装步骤超过 60 秒没有进度。最后状态：$lastProgressMessage"
                                 }
                                 if ($started -and $watch.Elapsed.TotalSeconds -ge 10) {
                                     $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
@@ -270,7 +289,9 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                                 if ($remainingMilliseconds -le 0) {
                                     if (-not $process.HasExited) {
                                         $process.Kill()
-                                        $process.WaitForExit()
+                                        if (-not $process.WaitForExit(10000)) {
+                                            throw '安装进程被终止后仍未退出（10 秒超时）。'
+                                        }
                                     }
                                     return [pscustomobject]@{ kind = 'result'; exitCode = $null; timedOut = $true }
                                 }
@@ -459,12 +480,21 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync(CancellationToken.None);
+                    using var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    try
+                    {
+                        await process.WaitForExitAsync(shutdownTimeout.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        logger.LogError("PowerShell process {ProcessId} did not exit within 10 seconds after termination.", process.Id);
+                    }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 return RemoteExecutionResult.Failed("远程操作超时。");
             }
 
+            await Task.WhenAll(outputTask, errorTask).WaitAsync(TimeSpan.FromSeconds(10));
             var output = await outputTask;
             var errorOutput = await errorTask;
             var result = ParseResult(output);
