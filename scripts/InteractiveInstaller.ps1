@@ -7,6 +7,18 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WizardMouse
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
+}
+"@
 
 $payload = [System.IO.File]::ReadAllText($PayloadPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $resultPath = [string]$payload.resultPath
@@ -200,35 +212,16 @@ function Invoke-WizardButton {
         [string]$PreviousSignature
     )
 
-    $invokeError = $null
-    $invokeAttempted = $false
-    $keyboardFallbackAt = [DateTime]::MinValue
-    try {
-        if ($Button.Current.IsEnabled) {
-            $pattern = $null
-            if ($Button.TryGetCurrentPattern(
-                [System.Windows.Automation.InvokePattern]::Pattern,
-                [ref]$pattern
-            )) {
-                $invokeAttempted = $true
-                try {
-                    $pattern.Invoke()
-                    return
-                } catch {
-                    $invokeError = $_.Exception.Message
-                    $keyboardFallbackAt = [DateTime]::UtcNow.AddMilliseconds(500)
-                }
-            }
-        }
-    } catch {
-        $invokeError = $_.Exception.Message
-    }
-
-    $activationDeadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ([DateTime]::UtcNow -lt $activationDeadline) {
+    $lastError = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
         $window = Get-SetupWindow
         if ($null -eq $window) {
-            Start-Sleep -Milliseconds 200
+            if ($Name -eq 'Finish' -or $installerProcess.HasExited) {
+                return
+            }
+            $lastError = 'The setup wizard window is unavailable.'
+            Write-TaskProgress "Attempt $attempt/3 to click $Name failed: $lastError"
+            Start-Sleep -Seconds 1
             continue
         }
         $elements = $window.FindAll(
@@ -241,48 +234,76 @@ function Invoke-WizardButton {
         }
 
         $currentButton = Get-WizardButton -Elements $elements -Name $Name
-        if ($null -ne $currentButton -and $currentButton.Current.IsEnabled) {
-            $currentPattern = $null
-            $hasCurrentPattern = $currentButton.TryGetCurrentPattern(
-                [System.Windows.Automation.InvokePattern]::Pattern,
-                [ref]$currentPattern
-            )
-            if ($hasCurrentPattern -and -not $invokeAttempted) {
-                $invokeAttempted = $true
-                try {
-                    $currentPattern.Invoke()
-                    return
-                } catch {
-                    $invokeError = $_.Exception.Message
-                    $keyboardFallbackAt = [DateTime]::UtcNow.AddMilliseconds(500)
-                }
-            }
-            if ($invokeAttempted -and [DateTime]::UtcNow -lt $keyboardFallbackAt) {
-                Start-Sleep -Milliseconds 200
-                continue
-            }
-
-            $invokeSuffix = if ($invokeError) { ": $invokeError" } else { "" }
-            Write-TaskProgress "UI Automation could not invoke $Name$invokeSuffix; trying keyboard activation."
-            $focusError = $null
-            try {
-                $currentButton.SetFocus()
-            } catch {
-                $focusError = $_.Exception.Message
-            }
-            $shell = New-Object -ComObject WScript.Shell
-            if (-not $shell.AppActivate([int]$window.Current.ProcessId)) {
-                throw "Could not activate the setup wizard to click $Name. SetFocus error: $focusError"
-            }
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-            return
+        if ($null -eq $currentButton -or -not $currentButton.Current.IsEnabled) {
+            $lastError = 'The button is missing or disabled.'
+            Write-TaskProgress "Attempt $attempt/3 to click $Name failed: $lastError"
+            Start-Sleep -Seconds 1
+            continue
         }
 
-        Start-Sleep -Milliseconds 200
+        $actionStarted = $false
+        $pattern = $null
+        try {
+            if ($currentButton.TryGetCurrentPattern(
+                [System.Windows.Automation.InvokePattern]::Pattern,
+                [ref]$pattern
+            )) {
+                try {
+                    $pattern.Invoke()
+                    $actionStarted = $true
+                } catch {
+                    $lastError = $_.Exception.Message
+                    Write-TaskProgress "Attempt $attempt/3: UI Automation could not click ${Name}: $lastError"
+                }
+            }
+        } catch {
+            $lastError = $_.Exception.Message
+            Write-TaskProgress "Attempt $attempt/3: Could not access the $Name button through UI Automation: $lastError"
+        }
+
+        if (-not $actionStarted) {
+            $rectangle = $currentButton.Current.BoundingRectangle
+            $x = [int]($rectangle.Left + ($rectangle.Width / 2))
+            $y = [int]($rectangle.Top + ($rectangle.Height / 2))
+            if ($rectangle.Width -le 0 -or $rectangle.Height -le 0 -or -not [WizardMouse]::SetCursorPos($x, $y)) {
+                $lastError = 'The button has no clickable screen position.'
+                Write-TaskProgress "Attempt $attempt/3 to click $Name failed: $lastError"
+                Start-Sleep -Seconds 1
+                continue
+            }
+            [WizardMouse]::mouse_event([uint32]2, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
+            [WizardMouse]::mouse_event([uint32]4, [uint32]0, [uint32]0, [uint32]0, [UIntPtr]::Zero)
+            Write-TaskProgress "Attempt $attempt/3: clicked $Name at screen coordinates ($x, $y)."
+        } else {
+            Write-TaskProgress "Attempt $attempt/3: invoked $Name."
+        }
+
+        if ($Name -eq 'Install') {
+            return
+        }
+        $transitionDeadline = [DateTime]::UtcNow.AddSeconds(3)
+        while ([DateTime]::UtcNow -lt $transitionDeadline) {
+            Start-Sleep -Milliseconds 200
+            $updatedWindow = Get-SetupWindow
+            if ($null -eq $updatedWindow) {
+                return
+            }
+            $updatedElements = $updatedWindow.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition
+            )
+            if ((Get-PageSignature -Elements $updatedElements) -cne $PreviousSignature) {
+                Write-TaskProgress "$Name click succeeded on attempt $attempt/3."
+                return
+            }
+        }
+        $lastError = "No wizard page change was detected after attempt $attempt."
+        if ($attempt -lt 3) {
+            Write-TaskProgress "$lastError Retrying $Name ($($attempt + 1)/3)."
+        }
     }
 
-    $errorDetail = if ($invokeError) { " UI Automation error: $invokeError" } else { "" }
-    throw "The $Name button was not ready for activation within 5 seconds.$errorDetail"
+    throw "Could not click $Name after 3 attempts. $lastError"
 }
 
 try {
