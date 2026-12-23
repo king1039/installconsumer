@@ -139,6 +139,22 @@ function Get-WizardButton {
     return $null
 }
 
+function Set-WizardWindowFocus {
+    param([System.Windows.Automation.AutomationElement]$Window)
+
+    try {
+        $Window.SetFocus()
+        return
+    } catch {
+        $focusError = $_.Exception.Message
+    }
+
+    $shell = New-Object -ComObject WScript.Shell
+    if (-not $shell.AppActivate([int]$Window.Current.ProcessId)) {
+        throw "无法激活安装向导窗口。UI Automation SetFocus 错误：$focusError"
+    }
+}
+
 function Invoke-WizardButton {
     param(
         [System.Windows.Automation.AutomationElement]$Button,
@@ -227,7 +243,7 @@ try {
             continue
         }
 
-        $window.SetFocus()
+        Set-WizardWindowFocus -Window $window
 
         $elements = $window.FindAll(
             [System.Windows.Automation.TreeScope]::Descendants,

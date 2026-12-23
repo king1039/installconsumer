@@ -85,6 +85,8 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         $taskName = "InstallConsumer-$($TaskId -replace '[^A-Za-z0-9_-]', '')"
                         $taskRegistered = $false
                         $response = $null
+                        $operationError = $null
+                        $taskCleanupError = $null
                         try {
                             $taskDirectory = Join-Path (Join-Path $env:TEMP 'InstallConsumer') $TaskId
                             $runnerPath = Join-Path $taskDirectory 'InteractiveInstaller.ps1'
@@ -205,21 +207,81 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                             if ($null -eq $response) {
                                 throw '交互式安装任务未返回结果。'
                             }
+                        } catch {
+                            $operationError = $_.Exception.Message
                         } finally {
                             if ($taskRegistered) {
-                                $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                                if ($null -ne $scheduledTask) {
-                                    if (
-                                        $scheduledTask.State -eq 'Running' -and
-                                        ($null -eq $response -or $response.timedOut)
-                                    ) {
-                                        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                try {
+                                    $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                                    if ($null -ne $scheduledTask) {
+                                        $mustStop = $null -eq $response -or $response.timedOut -or -not $response.success
+                                        if ($scheduledTask.State -eq 'Running' -and $mustStop) {
+                                            Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                        }
+                                        $stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
+                                        while (
+                                            $scheduledTask.State -eq 'Running' -and
+                                            [DateTime]::UtcNow -lt $stopDeadline
+                                        ) {
+                                            Start-Sleep -Milliseconds 250
+                                            $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                                            if ($null -eq $scheduledTask) {
+                                                break
+                                            }
+                                        }
+                                        if ($null -ne $scheduledTask -and $scheduledTask.State -eq 'Running') {
+                                            Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                            $stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
+                                            while (
+                                                $scheduledTask.State -eq 'Running' -and
+                                                [DateTime]::UtcNow -lt $stopDeadline
+                                            ) {
+                                                Start-Sleep -Milliseconds 250
+                                                $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                                                if ($null -eq $scheduledTask) {
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        if ($null -ne $scheduledTask -and $scheduledTask.State -eq 'Running') {
+                                            throw '停止交互安装计划任务后，进程在 10 秒内仍未退出。'
+                                        }
+                                        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
                                     }
-                                    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+                                } catch {
+                                    $taskCleanupError = $_.Exception.Message
                                 }
                             }
                         }
 
+                        if ($operationError) {
+                            $response = [pscustomobject]@{
+                                kind = 'result'
+                                success = $false
+                                exitCode = $null
+                                timedOut = $false
+                                error = $operationError
+                            }
+                        }
+                        if ($taskCleanupError) {
+                            $cleanupMessage = "计划任务清理失败：$taskCleanupError"
+                            if ($null -eq $response) {
+                                $response = [pscustomobject]@{
+                                    kind = 'result'
+                                    success = $false
+                                    exitCode = $null
+                                    timedOut = $false
+                                    error = $cleanupMessage
+                                }
+                            } else {
+                                $response.success = $false
+                                $response.error = if ($response.error) {
+                                    "$($response.error)；$cleanupMessage"
+                                } else {
+                                    $cleanupMessage
+                                }
+                            }
+                        }
                         $response
                     } -ArgumentList $remoteInstaller, $payload.TaskId, $payload.ValuesJson, $payload.AutomationScript, $payload.TimeoutMilliseconds -ErrorAction Stop | ForEach-Object {
                         if ($_.kind -eq 'progress') {
@@ -339,7 +401,20 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         Write-InstallProgress 'PS> Remove-Item -LiteralPath <目标机临时目录>'
                         Invoke-Command -Session $session -ScriptBlock {
                             param([string]$Directory)
-                            Remove-Item -LiteralPath $Directory -Recurse -Force -ErrorAction Stop
+                            $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(15)
+                            $lastCleanupError = $null
+                            while ([DateTime]::UtcNow -lt $cleanupDeadline) {
+                                try {
+                                    if (Test-Path -LiteralPath $Directory) {
+                                        Remove-Item -LiteralPath $Directory -Recurse -Force -ErrorAction Stop
+                                    }
+                                    return
+                                } catch {
+                                    $lastCleanupError = $_.Exception.Message
+                                    Start-Sleep -Milliseconds 500
+                                }
+                            }
+                            throw "等待目标机临时目录释放超时（15 秒）：$lastCleanupError"
                         } -ArgumentList $remoteDirectory -ErrorAction Stop
                         Write-InstallProgress '目标机临时文件已清理。'
                     } catch {
