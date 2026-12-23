@@ -32,7 +32,9 @@ public sealed class InstallTaskWorker(
                         work.ServerName,
                         work.TaskId,
                         work.PackagePath,
+                        work.ExecutionMode,
                         work.Arguments,
+                        work.Values,
                         stoppingToken,
                         message => AddProgressAsync(work.TaskId, message));
                 }
@@ -93,25 +95,40 @@ public sealed class InstallTaskWorker(
 
             var values = task.Values ?? new Dictionary<string, string>(StringComparer.Ordinal);
             var arguments = new List<string>(installer.ArgsTemplate.Count);
-            foreach (var template in installer.ArgsTemplate)
+            if (installer.ExecutionMode == "silent")
             {
-                var invalidPlaceholder = Regex.Matches(template, @"\{([^{}]+)\}")
-                    .Cast<Match>()
-                    .FirstOrDefault(match => !AllowedPlaceholders.Contains(match.Groups[1].Value));
-                if (invalidPlaceholder is not null)
+                foreach (var template in installer.ArgsTemplate)
                 {
-                    FailQueuedTask(task, "安装包参数模板包含不支持的占位符。");
-                    return null;
+                    var invalidPlaceholder = Regex.Matches(template, @"\{([^{}]+)\}")
+                        .Cast<Match>()
+                        .FirstOrDefault(match => !AllowedPlaceholders.Contains(match.Groups[1].Value));
+                    if (invalidPlaceholder is not null)
+                    {
+                        FailQueuedTask(task, "安装包参数模板包含不支持的占位符。");
+                        return null;
+                    }
+                    arguments.Add(Regex.Replace(template, @"\{([^{}]+)\}", match =>
+                        values.TryGetValue(match.Groups[1].Value, out var value) ? value : ""));
                 }
-                arguments.Add(Regex.Replace(template, @"\{([^{}]+)\}", match =>
-                    values.TryGetValue(match.Groups[1].Value, out var value) ? value : ""));
+            }
+            else if (installer.ExecutionMode != "interactiveWizard")
+            {
+                FailQueuedTask(task, "安装包执行方式无效。");
+                return null;
             }
 
             task.Status = "running";
             task.StartedAt = UtcNow();
             task.Values = null;
             AddLog(task, "后台执行器已领取任务。");
-            return new InstallWorkItem(task.Id, server.Id, server.Name, packagePath, arguments);
+            return new InstallWorkItem(
+                task.Id,
+                server.Id,
+                server.Name,
+                packagePath,
+                installer.ExecutionMode,
+                arguments,
+                new Dictionary<string, string>(values, StringComparer.Ordinal));
         });
     }
 
@@ -174,5 +191,7 @@ public sealed class InstallTaskWorker(
         string ServerId,
         string ServerName,
         string PackagePath,
-        IReadOnlyList<string> Arguments);
+        string ExecutionMode,
+        IReadOnlyList<string> Arguments,
+        IReadOnlyDictionary<string, string> Values);
 }

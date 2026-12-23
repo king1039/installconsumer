@@ -59,7 +59,7 @@
                 <div class="form-grid">
                   <label class="field full"><span class="field-label">目标 Server <span class="required">*</span></span><select id="serverId" required><option value="">选择要安装的 Server</option></select><small class="field-hint">选择已通过 WinRM 连接测试的 Windows 服务器</small></label>
                   <label class="field full"><span class="field-label">安装包 <span class="required">*</span></span><select id="appId" required><option value="">选择要安装的 EXE 文件</option></select><small class="field-hint">显示完整文件名，包含版本号</small></label>
-                  <label class="field"><span class="field-label">安装后的名称 <span class="required">*</span></span><input name="installName" list="recent-installName" placeholder="例如：订单服务" required><datalist id="recent-installName"></datalist></label>
+                  <label class="field"><span class="field-label"><span id="install-name-label">安装后的名称</span> <span class="required">*</span></span><input name="installName" list="recent-installName" placeholder="例如：订单服务" required><small class="field-hint" id="install-name-hint"></small><datalist id="recent-installName"></datalist></label>
                   <label class="field"><span class="field-label">Broker URL</span><input name="brokerUrl" list="recent-brokerUrl" placeholder="https://broker.example.com"><datalist id="recent-brokerUrl"></datalist></label>
                   <label class="field"><span class="field-label">Username</span><input name="username" list="recent-username" autocomplete="off" placeholder="输入用户名"><datalist id="recent-username"></datalist></label>
                   <label class="field"><span class="field-label">Password</span><input name="password" type="password" autocomplete="new-password" placeholder="输入密码（不会保存到浏览器）"></label>
@@ -68,8 +68,8 @@
                   <label class="field"><span class="field-label">Database schema</span><input name="databaseSchema" list="recent-databaseSchema" placeholder="输入数据库 schema"><datalist id="recent-databaseSchema"></datalist></label>
                   <label class="field"><span class="field-label">Source queue</span><input name="sourceQueue" list="recent-sourceQueue" placeholder="输入 source queue"><datalist id="recent-sourceQueue"></datalist></label>
                 </div>
-                <div class="security-note"><span class="note-icon">i</span><span>门户使用 IIS 应用程序池的域账号，通过 Kerberos WinRM 复制并执行安装程序。安装参数中的密码在安装程序运行时也可能被目标机管理员从进程信息中看到。</span></div>
-                <div class="form-footer"><span class="footer-note">请确认目标机可通过 WinRM 访问，且安装包支持静默参数。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
+                <div class="security-note"><span class="note-icon">i</span><span>门户使用 IIS 应用程序池的域账号，通过 Kerberos WinRM 连接目标机。安装参数中的密码在安装程序运行时也可能被目标机管理员看到。</span></div>
+                <div class="form-footer"><span class="footer-note" id="install-mode-note">静默模式要求安装包支持厂商提供的静默参数。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
               </form>
             </section>
           </div>
@@ -94,7 +94,7 @@
 
         <section id="configure-page" class="page hidden">
           <div class="page-heading">
-            <div><div class="eyebrow">CONFIGURATION</div><h1>配置管理</h1><p>管理目标服务器、安装包和静默参数模板。</p></div>
+            <div><div class="eyebrow">CONFIGURATION</div><h1>配置管理</h1><p>管理目标服务器、安装包和安装执行方式。</p></div>
           </div>
           <div class="config-grid">
             <section class="card config-card">
@@ -103,16 +103,17 @@
               <div id="servers-list" class="list-stack"><div class="empty-state">还没有配置 Server</div></div>
             </section>
             <section class="card config-card">
-              <div class="card-heading"><div><h2>安装包</h2><p>上传 EXE 并设置厂商静默安装参数</p></div><span class="count-badge" id="app-count">0</span></div>
+              <div class="card-heading"><div><h2>安装包</h2><p>上传 EXE 并选择安装执行方式</p></div><span class="count-badge" id="app-count">0</span></div>
               <form id="app-form">
                 <label class="upload-zone" for="exe-file"><span class="upload-icon">↑</span><strong id="file-name">选择或拖放 EXE 文件</strong><small>仅支持 .exe 格式</small><input id="exe-file" name="exe" type="file" accept=".exe,application/vnd.microsoft.portable-executable" required></label>
-                <label class="field template-field"><span class="field-label">静默参数模板</span><textarea name="argsTemplate" rows="5" placeholder="/quiet&#10;--install-name&#10;{installName}&#10;--broker-url&#10;{brokerUrl}"></textarea><small class="field-hint">每行一个命令行参数；包含空格时不需要额外加引号。按厂商文档填写。支持 {installName}、{brokerUrl}、{username}、{password}、{datasource}、{databaseName}、{databaseSchema}、{sourceQueue} 占位符。参数由操作系统直接传递，不经过命令行 Shell。</small></label>
+                <label class="field"><span class="field-label">安装执行方式</span><select name="executionMode" id="execution-mode"><option value="silent">静默命令行（默认）</option><option value="interactiveWizard">PasuConsumer 向导自动填值</option></select><small class="field-hint" id="execution-mode-hint"></small></label>
+                <label class="field template-field" id="args-template-field"><span class="field-label">静默参数模板</span><textarea name="argsTemplate" rows="5" placeholder="/quiet&#10;--install-name&#10;{installName}&#10;--broker-url&#10;{brokerUrl}"></textarea><small class="field-hint">静默模式按厂商文档填写，每行一个参数。支持 {installName}、{brokerUrl}、{username}、{password}、{datasource}、{databaseName}、{databaseSchema}、{sourceQueue} 占位符。</small></label>
                 <button class="primary-button upload-button" type="submit"><span>↑</span> 上传安装包</button>
               </form>
               <div id="apps-list" class="list-stack apps-stack"><div class="empty-state">还没有上传安装包</div></div>
             </section>
           </div>
-          <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。安装参数模板须根据对应 EXE 的厂商文档验证；卸载或删除前请确认没有待执行任务。</p></div>
+          <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。静默参数模板须按厂商文档填写；交互模式要求目标机桌面会话可用。卸载或删除前请确认没有待执行任务。</p></div>
         </section>
 
         <section id="users-page" class="page hidden">

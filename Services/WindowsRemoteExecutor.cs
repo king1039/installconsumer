@@ -57,89 +57,229 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 Write-InstallProgress "PS> Copy-Item -ToSession '$([IO.Path]::GetFileName($payload.PackagePath))' -> '$remoteInstaller'"
                 Copy-Item -ToSession $session -Path $payload.PackagePath -Destination $remoteInstaller -Force -ErrorAction Stop
                 Write-InstallProgress '安装包复制完成。'
-                Write-InstallProgress 'PS> Process.Start(installer.exe, [安装参数已隐藏])'
-                Write-InstallProgress '准备通过 WinRM 启动安装程序。WinRM 是非交互会话，安装窗口通常不会显示在当前登录桌面。'
                 $script:installResult = $null
-                $installResult = Invoke-Command -Session $session -ScriptBlock {
-                    param([string]$InstallerPath, [string]$ArgumentsJson, [int]$TimeoutMilliseconds)
-                    function ConvertTo-CommandLineArgument([string]$Argument) {
-                        if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') {
-                            return $Argument
-                        }
-                        $builder = New-Object System.Text.StringBuilder
-                        [void]$builder.Append([char]34)
-                        $backslashes = 0
-                        foreach ($character in $Argument.ToCharArray()) {
-                            if ($character -eq [char]92) {
-                                $backslashes++
-                                continue
-                            }
-                            if ($character -eq [char]34) {
-                                for ($i = 0; $i -lt ($backslashes * 2 + 1); $i++) {
-                                    [void]$builder.Append([char]92)
-                                }
-                                [void]$builder.Append([char]34)
-                            } else {
-                                for ($i = 0; $i -lt $backslashes; $i++) {
-                                    [void]$builder.Append([char]92)
-                                }
-                                [void]$builder.Append($character)
-                            }
-                            $backslashes = 0
-                        }
-                        for ($i = 0; $i -lt ($backslashes * 2); $i++) {
-                            [void]$builder.Append([char]92)
-                        }
-                        [void]$builder.Append([char]34)
-                        $builder.ToString()
-                    }
+                if ($payload.InstallerMode -eq 'interactiveWizard') {
+                    Write-InstallProgress '交互式模式：在目标机已登录桌面会话中启动安装向导。'
+                    Invoke-Command -Session $session -ScriptBlock {
+                        param(
+                            [string]$InstallerPath,
+                            [string]$TaskId,
+                            [string]$ValuesJson,
+                            [string]$AutomationScript,
+                            [int]$TimeoutMilliseconds
+                        )
 
-                    $installerArguments = @($ArgumentsJson | ConvertFrom-Json)
-                    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-                    $startInfo.FileName = $InstallerPath
-                    $startInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($InstallerPath)
-                    $startInfo.Arguments = [string]::Join(' ', @($installerArguments | ForEach-Object {
-                        ConvertTo-CommandLineArgument ([string]$_)
-                    }))
-                    $startInfo.UseShellExecute = $false
-                    $startInfo.CreateNoWindow = $true
-                    $process = [Diagnostics.Process]::Start($startInfo)
-                    if ($null -eq $process) {
-                        throw '目标服务器未能创建安装进程。'
-                    }
-                    try {
-                        [pscustomobject]@{
-                            kind = 'progress'
-                            message = "目标服务器已创建安装进程，PID=$($process.Id)。正在等待其退出。"
-                        }
-                        $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-                        while ($true) {
-                            $remainingMilliseconds = $TimeoutMilliseconds - [int]$stopwatch.ElapsedMilliseconds
-                            if ($remainingMilliseconds -le 0) {
-                                if (-not $process.HasExited) {
-                                    $process.Kill()
-                                    $process.WaitForExit()
+                        $taskName = "InstallConsumer-$($TaskId -replace '[^A-Za-z0-9_-]', '')"
+                        $taskRegistered = $false
+                        $response = $null
+                        try {
+                            $taskDirectory = Join-Path (Join-Path $env:TEMP 'InstallConsumer') $TaskId
+                            $runnerPath = Join-Path $taskDirectory 'InteractiveInstaller.ps1'
+                            $runnerPayloadPath = Join-Path $taskDirectory 'interactive-payload.json'
+                            $resultPath = Join-Path $taskDirectory 'interactive-result.json'
+                            $progressPath = Join-Path $taskDirectory 'interactive-progress.log'
+                            $startedPath = Join-Path $taskDirectory 'interactive-started.flag'
+                            $utf8 = [System.Text.UTF8Encoding]::new($false)
+                            $scriptUtf8 = [System.Text.UTF8Encoding]::new($true)
+                            $values = $ValuesJson | ConvertFrom-Json
+                            $runnerPayload = [ordered]@{
+                                installerPath = $InstallerPath
+                                values = $values
+                                resultPath = $resultPath
+                                progressPath = $progressPath
+                                startedPath = $startedPath
+                                timeoutMilliseconds = $TimeoutMilliseconds
+                            }
+                            [IO.File]::WriteAllText(
+                                $runnerPath,
+                                $AutomationScript,
+                                $scriptUtf8
+                            )
+                            [IO.File]::WriteAllText(
+                                $runnerPayloadPath,
+                                (ConvertTo-Json -InputObject $runnerPayload -Compress -Depth 5),
+                                $utf8
+                            )
+                            Remove-Item -LiteralPath $resultPath, $progressPath, $startedPath -Force -ErrorAction SilentlyContinue
+
+                            $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+                            $powerShellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                            $actionArguments = '-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -PayloadPath "{1}"' -f $runnerPath, $runnerPayloadPath
+                            $action = New-ScheduledTaskAction -Execute $powerShellPath -Argument $actionArguments -WorkingDirectory $taskDirectory
+                            $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Highest
+                            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Milliseconds ($TimeoutMilliseconds + 30000)) -MultipleInstances IgnoreNew
+                            $definition = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
+                            Register-ScheduledTask -TaskName $taskName -InputObject $definition -Force -ErrorAction Stop | Out-Null
+                            $taskRegistered = $true
+                            Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
+
+                            $watch = [Diagnostics.Stopwatch]::StartNew()
+                            $progressOffset = 0
+                            $started = $false
+                            while ($watch.ElapsedMilliseconds -lt ($TimeoutMilliseconds + 60000)) {
+                                if (Test-Path -LiteralPath $startedPath) {
+                                    $started = $true
                                 }
-                                return [pscustomobject]@{ kind = 'result'; exitCode = $null; timedOut = $true }
+                                if (Test-Path -LiteralPath $progressPath) {
+                                    $progressText = [IO.File]::ReadAllText($progressPath)
+                                    if ($progressText.Length -gt $progressOffset) {
+                                        $newText = $progressText.Substring($progressOffset)
+                                        $progressOffset = $progressText.Length
+                                        foreach ($line in ($newText -split "`r?`n")) {
+                                            if ($line.Length -gt 0) {
+                                                [pscustomobject]@{ kind = 'progress'; message = $line }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (Test-Path -LiteralPath $resultPath) {
+                                    $automationResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+                                    $response = [pscustomobject]@{
+                                        kind = 'result'
+                                        success = [bool]$automationResult.success
+                                        exitCode = $automationResult.exitCode
+                                        timedOut = [bool]$automationResult.timedOut
+                                        error = $automationResult.error
+                                    }
+                                    break
+                                }
+                                if (-not $started -and $watch.Elapsed.TotalSeconds -ge 30) {
+                                    throw "交互安装任务未启动。请确认目标机上 IIS 应用程序池账号 '$identity' 已登录且桌面未锁定。"
+                                }
+                                if ($started -and $watch.Elapsed.TotalSeconds -ge 10) {
+                                    $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    if ($scheduledTask.State -ne 'Running') {
+                                        $taskInfo = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
+                                        throw "交互安装任务已提前退出，未返回结果。Task Scheduler 结果码：$($taskInfo.LastTaskResult)。"
+                                    }
+                                }
+                                if ($watch.ElapsedMilliseconds -ge ($TimeoutMilliseconds + 30000)) {
+                                    $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    if ($scheduledTask.State -eq 'Running') {
+                                        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    }
+                                    $response = [pscustomobject]@{
+                                        kind = 'result'
+                                        success = $false
+                                        exitCode = $null
+                                        timedOut = $true
+                                        error = '交互式安装运行超过 2 小时，已超时。'
+                                    }
+                                    break
+                                }
+                                Start-Sleep -Seconds 2
                             }
-                            $waitMilliseconds = [Math]::Min(60000, $remainingMilliseconds)
-                            if ($process.WaitForExit($waitMilliseconds)) {
-                                break
+
+                            if ($null -eq $response) {
+                                throw '交互式安装任务未返回结果。'
                             }
+                        } finally {
+                            if ($taskRegistered) {
+                                $scheduledTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                                if ($null -ne $scheduledTask) {
+                                    if (
+                                        $scheduledTask.State -eq 'Running' -and
+                                        ($null -eq $response -or $response.timedOut)
+                                    ) {
+                                        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                                    }
+                                    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+                                }
+                            }
+                        }
+
+                        $response
+                    } -ArgumentList $remoteInstaller, $payload.TaskId, $payload.ValuesJson, $payload.AutomationScript, $payload.TimeoutMilliseconds -ErrorAction Stop | ForEach-Object {
+                        if ($_.kind -eq 'progress') {
+                            Write-InstallProgress $_.message
+                        } else {
+                            $script:installResult = $_
+                        }
+                    }
+                } else {
+                    Write-InstallProgress 'PS> Process.Start(installer.exe, [安装参数已隐藏])'
+                    Write-InstallProgress '通过 WinRM 静默启动安装程序。'
+                    Invoke-Command -Session $session -ScriptBlock {
+                        param([string]$InstallerPath, [string]$ArgumentsJson, [int]$TimeoutMilliseconds)
+                        function ConvertTo-CommandLineArgument([string]$Argument) {
+                            if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') {
+                                return $Argument
+                            }
+                            $builder = New-Object System.Text.StringBuilder
+                            [void]$builder.Append([char]34)
+                            $backslashes = 0
+                            foreach ($character in $Argument.ToCharArray()) {
+                                if ($character -eq [char]92) {
+                                    $backslashes++
+                                    continue
+                                }
+                                if ($character -eq [char]34) {
+                                    for ($i = 0; $i -lt ($backslashes * 2 + 1); $i++) {
+                                        [void]$builder.Append([char]92)
+                                    }
+                                    [void]$builder.Append([char]34)
+                                } else {
+                                    for ($i = 0; $i -lt $backslashes; $i++) {
+                                        [void]$builder.Append([char]92)
+                                    }
+                                    [void]$builder.Append($character)
+                                }
+                                $backslashes = 0
+                            }
+                            for ($i = 0; $i -lt ($backslashes * 2); $i++) {
+                                [void]$builder.Append([char]92)
+                            }
+                            [void]$builder.Append([char]34)
+                            $builder.ToString()
+                        }
+
+                        $installerArguments = @($ArgumentsJson | ConvertFrom-Json)
+                        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+                        $startInfo.FileName = $InstallerPath
+                        $startInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($InstallerPath)
+                        $startInfo.Arguments = [string]::Join(' ', @($installerArguments | ForEach-Object {
+                            ConvertTo-CommandLineArgument ([string]$_)
+                        }))
+                        $startInfo.UseShellExecute = $false
+                        $startInfo.CreateNoWindow = $true
+                        $process = [Diagnostics.Process]::Start($startInfo)
+                        if ($null -eq $process) {
+                            throw '目标服务器未能创建安装进程。'
+                        }
+                        try {
                             [pscustomobject]@{
                                 kind = 'progress'
-                                message = "安装程序仍在运行，已等待 $([int]$stopwatch.Elapsed.TotalMinutes) 分钟。"
+                                message = "目标服务器已创建安装进程，PID=$($process.Id)。正在等待其退出。"
                             }
+                            $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+                            while ($true) {
+                                $remainingMilliseconds = $TimeoutMilliseconds - [int]$stopwatch.ElapsedMilliseconds
+                                if ($remainingMilliseconds -le 0) {
+                                    if (-not $process.HasExited) {
+                                        $process.Kill()
+                                        $process.WaitForExit()
+                                    }
+                                    return [pscustomobject]@{ kind = 'result'; exitCode = $null; timedOut = $true }
+                                }
+                                $waitMilliseconds = [Math]::Min(60000, $remainingMilliseconds)
+                                if ($process.WaitForExit($waitMilliseconds)) {
+                                    break
+                                }
+                                [pscustomobject]@{
+                                    kind = 'progress'
+                                    message = "安装程序仍在运行，已等待 $([int]$stopwatch.Elapsed.TotalMinutes) 分钟。"
+                                }
+                            }
+                            return [pscustomobject]@{ kind = 'result'; exitCode = $process.ExitCode; timedOut = $false }
+                        } finally {
+                            $process.Dispose()
                         }
-                        return [pscustomobject]@{ kind = 'result'; exitCode = $process.ExitCode; timedOut = $false }
-                    } finally {
-                        $process.Dispose()
-                    }
-                } -ArgumentList $remoteInstaller, $payload.ArgumentsJson, $payload.TimeoutMilliseconds -ErrorAction Stop | ForEach-Object {
-                    if ($_.kind -eq 'progress') {
-                        Write-InstallProgress $_.message
-                    } else {
-                        $script:installResult = $_
+                    } -ArgumentList $remoteInstaller, $payload.ArgumentsJson, $payload.TimeoutMilliseconds -ErrorAction Stop | ForEach-Object {
+                        if ($_.kind -eq 'progress') {
+                            Write-InstallProgress $_.message
+                        } else {
+                            $script:installResult = $_
+                        }
                     }
                 }
                 $installResult = $script:installResult
@@ -147,10 +287,13 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 $result.timedOut = [bool]$installResult.timedOut
                 Write-InstallProgress "安装程序已退出，退出代码：$($result.exitCode)"
                 $result.success = -not $result.timedOut -and $result.exitCode -in @(0, 1641, 3010)
+                if ($payload.InstallerMode -eq 'interactiveWizard') {
+                    $result.success = $result.success -and [bool]$installResult.success
+                }
                 if ($result.timedOut) {
                     $result.error = '安装程序运行超过 2 小时，已终止。'
                 } elseif (-not $result.success) {
-                    $result.error = "安装程序退出代码 $($result.exitCode)。"
+                    $result.error = if ($installResult.error) { [string]$installResult.error } else { "安装程序退出代码 $($result.exitCode)。" }
                 }
             }
         } catch {
@@ -183,7 +326,7 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
     public async Task<RemoteExecutionResult> TestConnectionAsync(string target, CancellationToken cancellationToken)
     {
         var result = await RunPowerShellAsync(
-            new PowerShellPayload("test", target, null, null, null, 0),
+            new PowerShellPayload("test", target, null, null, null, null, null, null, 0),
             TimeSpan.FromSeconds(60),
             cancellationToken);
         return result with { ExitCode = null };
@@ -198,7 +341,9 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         string target,
         string taskId,
         string packagePath,
+        string executionMode,
         IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string> values,
         CancellationToken cancellationToken,
         Func<string, Task> progressCallback) =>
         RunPowerShellAsync(
@@ -207,11 +352,23 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 target,
                 taskId,
                 packagePath,
+                executionMode,
                 JsonSerializer.Serialize(arguments),
+                JsonSerializer.Serialize(values),
+                executionMode == "interactiveWizard" ? ReadInteractiveInstallerScript() : null,
                 InstallerTimeoutMilliseconds),
             TimeSpan.FromMilliseconds(InstallerTimeoutMilliseconds + 60_000),
             cancellationToken,
             progressCallback);
+
+    private static string ReadInteractiveInstallerScript()
+    {
+        using var resource = typeof(WindowsRemoteExecutor).Assembly.GetManifestResourceStream(
+            "InstallConsumer.InteractiveInstaller.ps1")
+            ?? throw new InvalidOperationException("Interactive installer script resource is missing.");
+        using var reader = new StreamReader(resource, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
 
     private async Task<RemoteExecutionResult> RunPowerShellAsync(
         PowerShellPayload payload,
@@ -345,7 +502,10 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         string Target,
         string? TaskId,
         string? PackagePath,
+        string? InstallerMode,
         string? ArgumentsJson,
+        string? ValuesJson,
+        string? AutomationScript,
         int TimeoutMilliseconds);
 
     private sealed record PowerShellResult(

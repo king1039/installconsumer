@@ -8,17 +8,17 @@ InstallConsumer is an ASP.NET Core 10 IIS application for managing and remotely 
 - The portal uses its own username/password login and secure authentication cookie.
 - A new data directory is seeded with the initial administrator `admin` / `123456`. The first login is restricted to the change-password page until the default password is replaced. Passwords are stored as salted PBKDF2 hashes; only administrators can manage users, and every user can change only their own password.
 - The portal stores state and uploaded installers under `INSTALLCONSUMER_DATA_DIR` (default: `data` beside the published application).
-- The portal's background worker uses Kerberos PowerShell Remoting (WinRM) as the IIS application-pool identity. It copies an approved EXE to the registered target and starts it directly, without a command shell. No agent or Node.js installation is required on target servers.
+- The portal's background worker uses Kerberos PowerShell Remoting (WinRM) as the IIS application-pool identity. Silent installers run directly in the remote session. Interactive-wizard installers run through a temporary scheduled task in that same account's logged-in desktop session.
 - Only administrators can register targets or upload/delete installers. Authenticated users can submit tasks using those administrator-approved targets and packages.
 - Queued task inputs, including passwords, are stored in plaintext in the state file until a worker claims the task. During execution, arguments are kept in a temporary JSON file under the data directory and removed afterward. Restrict access to the data directory. Installer arguments can also be visible to administrators on the target while the process runs.
 
-Installer argument syntax varies by product. Configure each EXE's arguments from its vendor documentation. Enter one argument per line and use placeholders such as `{brokerUrl}`, `{username}`, or `{password}`. These arguments are passed directly to the installer without shell expansion.
+Installer argument syntax varies by product. For silent mode, configure each EXE's arguments from its vendor documentation. Enter one argument per line and use placeholders such as `{brokerUrl}`, `{username}`, or `{password}`. These arguments are passed directly to the installer without shell expansion. Interactive-wizard mode instead matches known wizard labels and fills the submitted task values; pages without matching fields are left at their defaults.
 
 ## Requirements
 
 - Build machine: .NET 10 SDK.
 - Portal server: IIS with the .NET 10 Hosting Bundle.
-- Target servers: Windows PowerShell Remoting enabled and reachable from the portal server.
+- Target servers: Windows PowerShell Remoting enabled and reachable from the portal server. Interactive-wizard mode also requires the IIS application-pool domain account to be logged into an unlocked desktop session on the target for the entire installation.
 - IIS HTTPS binding with a valid certificate.
 
 ## Publish and deploy the portal
@@ -57,11 +57,16 @@ Installer argument syntax varies by product. Configure each EXE's arguments from
 
 2. Keep WinRM reachable only from the portal server's trusted network. Use a domain hostname or FQDN when registering a target; IP addresses are rejected because the connection uses Kerberos.
 3. In **配置管理**, add the target hostname. The portal tests a real WinRM command using the IIS app-pool identity and only saves the target if that test succeeds. Use **测试 WinRM 连接** to recheck a saved target.
-4. Upload a trusted EXE and configure its vendor-documented silent arguments. In **安装操作**, submit the task. The portal copies the EXE to a unique folder under the target's `%TEMP%\InstallConsumer`, runs it, records its exit code, and removes the temporary folder.
-5. Installers time out after two hours. Exit codes `0`, `1641`, and `3010` are treated as success; `1641`/`3010` indicate a reboot. If IIS stops during a task, the portal marks the task interrupted; check the target before retrying.
-6. On the first startup after upgrading from the old agent-based version, existing queued tasks are marked failed and are not run automatically. Review them and submit new tasks after verifying the target configuration.
+4. Upload a trusted EXE and choose an execution mode:
+   - **静默命令行** runs the vendor-documented arguments directly through WinRM and is the default.
+   - **PasuConsumer 向导自动填值** starts a temporary scheduled task in the target's interactive desktop session. The IIS application-pool identity must already be logged in and the desktop must remain unlocked. Known wizard fields (`Location Shortcut`, Broker URL, username/password, database fields, and source queue) are matched by label; other pages are advanced without changing their defaults. The temporary task and files are removed after execution. Before clicking Install, the runner verifies that every supported field was found.
+   
+   Existing package records default to silent mode. To use interactive mode for an already uploaded EXE, delete it when it has no active tasks, then upload it again with **交互式向导自动填值** selected.
+5. In **安装操作**, submit the task values. Interactive mode uses the corresponding values to fill matching wizard fields, clicks **Next** through default-only pages, and clicks **Install** when shown. It reports a clear failure if the interactive task cannot start or the wizard does not expose a recognized page/button.
+6. Installers time out after two hours. Exit codes `0`, `1641`, and `3010` are treated as success; `1641`/`3010` indicate a reboot. If IIS stops during a task, the portal marks the task interrupted; check the target before retrying.
+7. On the first startup after upgrading from the old agent-based version, existing queued tasks are marked failed and are not run automatically. Review them and submit new tasks after verifying the target configuration.
 
-The application-pool account must have the rights needed by the installer on the target. The IIS data directory and task history may contain sensitive installer parameters; restrict access and do not store the account password in a plaintext file.
+The application-pool account must have the rights needed by the installer on the target. Interactive-wizard mode runs under that account's existing desktop logon; it does not store a second password or log on a user. The wizard is visible in that desktop session, and interactive automation temporarily uses its clipboard. The IIS data directory and task history may contain sensitive installer parameters; restrict access and do not store the account password in a plaintext file.
 
 ## Development and checks
 

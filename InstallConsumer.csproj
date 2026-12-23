@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Content Include="public\**\*" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="scripts\InteractiveInstaller.ps1" LogicalName="InstallConsumer.InteractiveInstaller.ps1" />
   </ItemGroup>
 
 </Project>
