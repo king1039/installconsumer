@@ -274,8 +274,6 @@ app.MapGet("/api/apps", async (PortalStateStore store) =>
     {
         item.Id,
         item.Name,
-        item.ExecutionMode,
-        item.ArgsTemplate,
         item.CreatedAt
     }).ToList());
     return Results.Json(apps);
@@ -305,42 +303,12 @@ app.MapPost("/api/apps", async (HttpContext context, PortalStateStore store) =>
         return Results.Json(new { error = "只允许上传 .exe 文件。" }, statusCode: 400);
     }
 
-    var executionMode = form["executionMode"].FirstOrDefault() ?? "silent";
-    if (executionMode is not ("silent" or "interactiveWizard"))
-    {
-        return Results.Json(new { error = "安装执行方式无效。" }, statusCode: 400);
-    }
-
-    var argsTemplate = (form["argsTemplate"].FirstOrDefault() ?? "")
-        .Split(["\r\n", "\n"], StringSplitOptions.None)
-        .Select(argument => argument.Trim())
-        .Where(argument => argument.Length > 0)
-        .ToList();
-    if (argsTemplate.Count > 100 || argsTemplate.Any(argument => argument.Length > 2048))
-    {
-        return Results.Json(new { error = "参数模板最多 100 行，每行不能超过 2048 个字符。" }, statusCode: 400);
-    }
-    if (executionMode == "interactiveWizard" && argsTemplate.Count > 0)
-    {
-        return Results.Json(new { error = "交互式向导模式不使用静默参数模板，请清空该模板。" }, statusCode: 400);
-    }
-
-    var allowedPlaceholders = new HashSet<string>(
-        ["installName", "brokerUrl", "username", "password", "datasource", "databaseName", "databaseSchema", "sourceQueue"],
-        StringComparer.Ordinal);
-    var placeholders = System.Text.RegularExpressions.Regex.Matches(string.Join("\n", argsTemplate), @"\{[^{}]+\}");
-    if (executionMode == "silent" && placeholders.Any(match => !allowedPlaceholders.Contains(match.Value[1..^1])))
-    {
-        return Results.Json(new { error = "参数模板包含不支持的占位符。" }, statusCode: 400);
-    }
-
     var record = new AppRecord
     {
         Id = Guid.NewGuid().ToString(),
         Name = originalName,
         StoredName = $"{Guid.NewGuid():N}.upload",
-        ExecutionMode = executionMode,
-        ArgsTemplate = argsTemplate,
+        ExecutionMode = "interactiveWizard",
         CreatedAt = UtcNow()
     };
     var uploadPath = Path.Combine(store.UploadDirectory, record.StoredName);
@@ -366,7 +334,6 @@ app.MapPost("/api/apps", async (HttpContext context, PortalStateStore store) =>
         record.Id,
         record.Name,
         record.ExecutionMode,
-        record.ArgsTemplate,
         record.CreatedAt
     }, statusCode: 201);
 }).DisableAntiforgery();

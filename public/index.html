@@ -68,8 +68,8 @@
                   <label class="field"><span class="field-label">Database schema</span><input name="databaseSchema" list="recent-databaseSchema" placeholder="输入数据库 schema"><datalist id="recent-databaseSchema"></datalist></label>
                   <label class="field"><span class="field-label">Source queue</span><input name="sourceQueue" list="recent-sourceQueue" placeholder="输入 source queue"><datalist id="recent-sourceQueue"></datalist></label>
                 </div>
-                <div class="security-note"><span class="note-icon">i</span><span>门户使用 IIS 应用程序池的域账号，通过 Kerberos WinRM 连接目标机。安装参数中的密码在安装程序运行时也可能被目标机管理员看到。</span></div>
-                <div class="form-footer"><span class="footer-note" id="install-mode-note">静默模式要求安装包支持厂商提供的静默参数。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
+                <div class="security-note"><span class="note-icon">i</span><span>门户使用 IIS 应用程序池的域账号，通过 Kerberos WinRM 连接目标机。安装配置中的密码在安装程序运行时也可能被目标机管理员看到。</span></div>
+                <div class="form-footer"><span class="footer-note" id="install-mode-note">向导自动填值要求目标机上 IIS 应用程序池账号已登录，且桌面保持解锁。</span><button class="primary-button" type="submit"><span>▶</span> 执行安装</button></div>
               </form>
             </section>
           </div>
@@ -103,17 +103,16 @@
               <div id="servers-list" class="list-stack"><div class="empty-state">还没有配置 Server</div></div>
             </section>
             <section class="card config-card">
-              <div class="card-heading"><div><h2>安装包</h2><p>上传 EXE 并选择安装执行方式</p></div><span class="count-badge" id="app-count">0</span></div>
+              <div class="card-heading"><div><h2>安装包</h2><p>上传 EXE，自动填写安装向导</p></div><span class="count-badge" id="app-count">0</span></div>
               <form id="app-form">
                 <label class="upload-zone" for="exe-file"><span class="upload-icon">↑</span><strong id="file-name">选择或拖放 EXE 文件</strong><small>仅支持 .exe 格式</small><input id="exe-file" name="exe" type="file" accept=".exe,application/vnd.microsoft.portable-executable" required></label>
-                <label class="field"><span class="field-label">安装执行方式</span><select name="executionMode" id="execution-mode"><option value="silent">静默命令行（默认）</option><option value="interactiveWizard">PasuConsumer 向导自动填值</option></select><small class="field-hint" id="execution-mode-hint"></small></label>
-                <label class="field template-field" id="args-template-field"><span class="field-label">静默参数模板</span><textarea name="argsTemplate" rows="5" placeholder="/quiet&#10;--install-name&#10;{installName}&#10;--broker-url&#10;{brokerUrl}"></textarea><small class="field-hint">静默模式按厂商文档填写，每行一个参数。支持 {installName}、{brokerUrl}、{username}、{password}、{datasource}、{databaseName}、{databaseSchema}、{sourceQueue} 占位符。</small></label>
+                <p class="field-hint">所有安装包均使用向导自动填值。目标服务器上 IIS 应用程序池账号必须已登录，且桌面保持解锁。</p>
                 <button class="primary-button upload-button" type="submit"><span>↑</span> 上传安装包</button>
               </form>
               <div id="apps-list" class="list-stack apps-stack"><div class="empty-state">还没有上传安装包</div></div>
             </section>
           </div>
-          <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的安装程序。静默参数模板须按厂商文档填写；交互模式要求目标机桌面会话可用。卸载或删除前请确认没有待执行任务。</p></div>
+          <div class="config-warning"><span>!</span><p><strong>请谨慎配置</strong>：仅上传可信任的 PasuConsumer 安装程序。向导自动填值要求目标机桌面会话可用。卸载或删除前请确认没有待执行任务。</p></div>
         </section>
 
         <section id="users-page" class="page hidden">

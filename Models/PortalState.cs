@@ -37,7 +37,7 @@ public sealed class AppRecord
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string StoredName { get; set; } = "";
-    public string ExecutionMode { get; set; } = "silent";
+    public string ExecutionMode { get; set; } = "interactiveWizard";
     public List<string> ArgsTemplate { get; set; } = [];
     public string CreatedAt { get; set; } = "";
 }

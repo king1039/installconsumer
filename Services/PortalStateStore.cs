@@ -70,6 +70,15 @@ public sealed class PortalStateStore
                     shouldWrite = true;
                 }
             }
+            foreach (var installer in state.Apps)
+            {
+                if (installer.ExecutionMode != "interactiveWizard" || installer.ArgsTemplate is not { Count: 0 })
+                {
+                    installer.ExecutionMode = "interactiveWizard";
+                    installer.ArgsTemplate = [];
+                    shouldWrite = true;
+                }
+            }
             if (state.ExecutionMode != "winrm")
             {
                 foreach (var task in state.Tasks.Where(item => item.Status == "queued"))

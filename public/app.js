@@ -6,29 +6,15 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]);
 
-  function updateExecutionModeHelp() {
-    const interactive = byId("execution-mode").value === "interactiveWizard";
-    const argsTemplate = document.querySelector('#app-form [name="argsTemplate"]');
-    argsTemplate.disabled = interactive;
-    if (interactive) argsTemplate.value = "";
-    byId("args-template-field").classList.toggle("hidden", interactive);
-    byId("execution-mode-hint").textContent = interactive
-      ? "仅适用于已适配的 PasuConsumer 向导；目标机上 IIS 应用程序池账号必须已登录，且桌面保持解锁。"
-      : "每行填写一个厂商文档规定的静默命令行参数。";
-  }
-
   function updateInstallModeNote() {
     const app = state.apps.find((item) => item.id === byId("appId").value);
-    const interactive = app?.executionMode === "interactiveWizard";
-    byId("install-name-label").textContent = interactive ? "Location Shortcut" : "安装后的名称";
-    byId("install-name-hint").textContent = interactive
+    byId("install-name-label").textContent = app ? "Location Shortcut" : "安装后的名称";
+    byId("install-name-hint").textContent = app
       ? "交互向导中对应 Location Shortcut 字段。"
       : "";
     byId("install-mode-note").textContent = !app
       ? "请先选择安装包。"
-      : interactive
-        ? "交互式模式要求目标机上 IIS 应用程序池账号已登录，且桌面保持解锁。"
-        : "静默模式要求安装包支持厂商提供的静默参数。";
+      : "向导自动填值要求目标机上 IIS 应用程序池账号已登录，且桌面保持解锁。";
   }
 
   function showToast(message) {
@@ -131,18 +117,12 @@
     const selected = byId("appId").value;
     byId("app-count").textContent = String(state.apps.length);
     byId("appId").innerHTML = `<option value="">选择要安装的 EXE 文件</option>${state.apps.map((item) => {
-      const modeLabel = item.executionMode === "interactiveWizard"
-        ? "PasuConsumer 向导"
-        : `${item.argsTemplate.length} 个静默参数`;
-      return `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} · ${modeLabel} · ${dateLabel(item.createdAt)}</option>`;
+      return `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} · ${dateLabel(item.createdAt)}</option>`;
     }).join("")}`;
     if (state.apps.some((item) => item.id === selected)) byId("appId").value = selected;
     updateInstallModeNote();
     byId("apps-list").innerHTML = state.apps.length ? state.apps.map((item) => {
-      const modeLabel = item.executionMode === "interactiveWizard"
-        ? "PasuConsumer 向导自动填值"
-        : `${item.argsTemplate.length} 个静默参数模板行`;
-      return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><small>${modeLabel} · ${dateLabel(item.createdAt)}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-app="${escapeHtml(item.id)}" title="删除安装包">×</button></div></div>`;
+      return `<div class="config-row"><div class="config-row-main"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><small>向导自动填值 · ${dateLabel(item.createdAt)}</small></div><div class="row-actions"><button class="icon-button delete-button" data-delete-app="${escapeHtml(item.id)}" title="删除安装包">×</button></div></div>`;
     }).join("") : '<div class="empty-state">还没有上传安装包</div>';
   }
 
@@ -453,8 +433,6 @@
   byId("exe-file").addEventListener("change", (event) => {
     byId("file-name").textContent = event.target.files[0]?.name || "选择或拖放 EXE 文件";
   });
-  byId("execution-mode").addEventListener("change", updateExecutionModeHelp);
-  updateExecutionModeHelp();
   const uploadZone = document.querySelector(".upload-zone");
   uploadZone.addEventListener("dragover", (event) => {
     event.preventDefault();
@@ -478,13 +456,10 @@
       const uploaded = await api("/api/apps", { method: "POST", body: data });
       form.reset();
       byId("file-name").textContent = "选择或拖放 EXE 文件";
-      updateExecutionModeHelp();
       await refresh();
       byId("appId").value = uploaded.id;
       updateInstallModeNote();
-      showToast(uploaded.executionMode === "interactiveWizard"
-        ? "交互式安装包上传成功，已选中新版本"
-        : `安装包上传成功，已选中新版本（${uploaded.argsTemplate.length} 个参数）`);
+      showToast("安装包上传成功，已选中新版本（向导自动填值）");
     });
     button.disabled = false;
   });
