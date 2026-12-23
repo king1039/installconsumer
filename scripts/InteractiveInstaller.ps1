@@ -157,6 +157,7 @@ try {
     }
 
     $lastSignature = $null
+    $pageNumber = 1
     $installClicked = $false
 
     while (-not $result.success -and [DateTime]::UtcNow -lt $deadline) {
@@ -220,7 +221,7 @@ try {
                 [System.Windows.Forms.SendKeys]::SendWait('^v')
             }
             Start-Sleep -Milliseconds 250
-            Write-TaskProgress "已填写向导字段：$($field.Label)"
+            Write-TaskProgress "已填写：$($field.Label)"
 
             if ($index -lt ($matchedFields.Count - 1)) {
                 [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
@@ -233,6 +234,7 @@ try {
 
         if ($null -ne $finishButton) {
             Assert-RequiredFieldsMatched
+            Write-TaskProgress '安装向导已到达 Finish 页面，正在点击 Finish。'
             Invoke-WizardButton -Button $finishButton -WindowTitle $window.Current.Name
             if (-not $installerProcess.WaitForExit(60000)) {
                 throw '已点击 Finish，但安装程序未在 60 秒内退出。'
@@ -242,26 +244,30 @@ try {
             $result.success = $result.exitCode -in @(0, 1641, 3010)
             if (-not $result.success) {
                 $result.error = "安装程序退出代码 $($result.exitCode)。"
+            } else {
+                Write-TaskProgress '安装向导已完成。'
             }
             break
         }
 
         if ($null -ne $installButton) {
             Assert-RequiredFieldsMatched
-            Write-TaskProgress '已填写所有可识别字段，正在点击 Install。'
+            Write-TaskProgress '已到达安装页面，正在点击 Install。'
             $lastSignature = $signature
             Invoke-WizardButton -Button $installButton -WindowTitle $window.Current.Name
             $installClicked = $true
+            Write-TaskProgress 'Install 已点击，等待安装完成...'
             Start-Sleep -Seconds 1
             continue
         }
 
         if ($null -ne $nextButton) {
             if ($matchedFields.Count -eq 0) {
-                Write-TaskProgress '当前页没有预设字段，保留默认值并点击 Next。'
+                Write-TaskProgress "第 $pageNumber 页没有匹配的预设字段，保留默认值。"
             }
             $lastSignature = $signature
             Invoke-WizardButton -Button $nextButton -WindowTitle $window.Current.Name
+            $pageNumber++
             Start-Sleep -Milliseconds 800
             continue
         }

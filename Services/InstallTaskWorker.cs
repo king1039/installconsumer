@@ -140,13 +140,14 @@ public sealed class InstallTaskWorker(
             task.Status = result.Success ? "success" : "failed";
             task.FinishedAt = UtcNow();
             task.ExitCode = result.ExitCode;
-            task.Error = result.Error is { Length: > 0 } error
-                ? error[..Math.Min(error.Length, 500)]
-                : null;
+            var error = result.Error is { Length: > 0 } message
+                ? message[..Math.Min(message.Length, 2000)]
+                : "未提供详细错误信息。";
+            task.Error = result.Success ? null : error;
             task.Values = null;
             AddLog(task, result.Success
                 ? $"安装完成，退出代码：{result.ExitCode?.ToString() ?? "无"}。"
-                : "安装失败，请查看任务结果中的错误信息。");
+                : $"安装失败详情：{error.Replace("\r", " ").Replace("\n", " ")}");
 
             var server = state.Servers.FirstOrDefault(item => item.Id == work.ServerId);
             if (server is not null)

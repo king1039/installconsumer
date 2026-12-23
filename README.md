@@ -18,7 +18,7 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 
 - Build machine: .NET 10 SDK.
 - Portal server: IIS with the .NET 10 Hosting Bundle.
-- Target servers: Windows PowerShell Remoting enabled and reachable from the portal server. Interactive-wizard mode also requires the IIS application-pool domain account to be logged into an unlocked desktop session on the target for the entire installation.
+- Target servers: Windows PowerShell Remoting enabled and reachable from the portal server. The IIS application-pool domain account must be logged into an unlocked desktop session on the target for the entire installation.
 - IIS HTTPS binding with a valid certificate.
 
 ## Publish and deploy the portal
@@ -58,11 +58,11 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 2. Keep WinRM reachable only from the portal server's trusted network. Use a domain hostname or FQDN when registering a target; IP addresses are rejected because the connection uses Kerberos.
 3. In **配置管理**, add the target hostname. The portal tests a real WinRM command using the IIS app-pool identity and only saves the target if that test succeeds. Use **测试 WinRM 连接** to recheck a saved target.
 4. Upload a trusted EXE. Every package uses **PasuConsumer 向导自动填值** and starts a temporary scheduled task in the target's interactive desktop session. The IIS application-pool identity must already be logged in and the desktop must remain unlocked. Known wizard fields (`Location Shortcut`, Broker URL, username/password, database fields, and source queue) are matched by label; other pages are advanced without changing their defaults. The temporary task and files are removed after execution. Before clicking Install, the runner verifies that every supported field was found. Existing package records are migrated to interactive mode at startup.
-5. In **安装操作**, submit the task values. The runner fills matching wizard fields, clicks **Next** through default-only pages, and clicks **Install** when shown. It reports a clear failure if the interactive task cannot start or the wizard does not expose a recognized page/button.
+5. In **安装操作**, submit the task values. The runner fills matching wizard fields, clicks **Next** through default-only pages, and clicks **Install** when shown. PowerShell output, errors, and wizard progress are shown in the execution console; submitted passwords are redacted. Failures include the returned error detail when available.
 6. Installers time out after two hours. Exit codes `0`, `1641`, and `3010` are treated as success; `1641`/`3010` indicate a reboot. If IIS stops during a task, the portal marks the task interrupted; check the target before retrying.
 7. On the first startup after upgrading from the old agent-based version, existing queued tasks are marked failed and are not run automatically. Review them and submit new tasks after verifying the target configuration.
 
-The application-pool account must have the rights needed by the installer on the target. Interactive-wizard mode runs under that account's existing desktop logon; it does not store a second password or log on a user. The wizard is visible in that desktop session, and interactive automation temporarily uses its clipboard. The IIS data directory and task history may contain sensitive installer parameters; restrict access and do not store the account password in a plaintext file.
+The application-pool account must have the rights needed by the installer on the target. The wizard runs under that account's existing desktop logon; it does not store a second password or log on a user. The wizard is visible in that desktop session, and interactive automation temporarily uses its clipboard. The IIS data directory and task history may contain sensitive installer values; restrict access and do not store the account password in a plaintext file.
 
 ## Development and checks
 

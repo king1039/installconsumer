@@ -33,6 +33,21 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             error = $null
             timedOut = $false
         }
+        function Protect-InstallError([string]$Message) {
+            $safeMessage = [string]$Message
+            if ($payload.ValuesJson) {
+                $values = $payload.ValuesJson | ConvertFrom-Json
+                $passwordProperty = $values.PSObject.Properties['password']
+                if ($passwordProperty -and $passwordProperty.Value) {
+                    $safeMessage = $safeMessage.Replace([string]$passwordProperty.Value, '[已脱敏]')
+                }
+            }
+            $safeMessage = $safeMessage -replace '[\r\n]+', ' '
+            if ($safeMessage.Length -gt 1000) {
+                $safeMessage = $safeMessage.Substring(0, 1000) + '…'
+            }
+            return $safeMessage
+        }
         $session = $null
         $remoteDirectory = $null
         try {
@@ -296,7 +311,6 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
             }
         } catch {
             $result.error = $_.Exception.Message
-            Write-InstallProgress '远程执行失败，请查看任务错误信息。'
         } finally {
             if ($session) {
                 if ($remoteDirectory -and $result.exitCode -ne 1641) {
@@ -309,11 +323,23 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                         Write-InstallProgress '目标机临时文件已清理。'
                     } catch {
                         $result.success = $false
-                        $result.error = '无法清理目标服务器上的安装临时文件。'
+                        $cleanupError = "无法清理目标服务器上的安装临时文件：$($_.Exception.Message)"
+                        $result.error = if ($result.error) {
+                            "$($result.error)；$cleanupError"
+                        } else {
+                            $cleanupError
+                        }
                     }
                 }
                 Remove-PSSession -Session $session -ErrorAction SilentlyContinue
             }
+        }
+        if (-not $result.success) {
+            if (-not $result.error) {
+                $result.error = '远程执行未成功，未提供错误详情。'
+            }
+            $result.error = Protect-InstallError ([string]$result.error)
+            Write-InstallProgress "失败详情：$($result.error)"
         }
         [Console]::Out.WriteLine((ConvertTo-Json -InputObject $result -Compress -Depth 5))
         if (-not $result.success) {
@@ -420,8 +446,8 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 return RemoteExecutionResult.Failed("无法启动 Windows PowerShell。");
             }
 
-            var outputTask = ReadPowerShellOutputAsync(process.StandardOutput, progressCallback);
-            var errorTask = process.StandardError.ReadToEndAsync();
+            var outputTask = ReadPowerShellOutputAsync(process.StandardOutput, progressCallback, payload.ValuesJson);
+            var errorTask = ReadPowerShellErrorAsync(process.StandardError, progressCallback, payload.ValuesJson);
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(timeout);
             try
@@ -451,10 +477,20 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 "PowerShell remoting exited with code {ExitCode}; stderr length {ErrorLength}.",
                 process.ExitCode,
                 errorOutput.Length);
+            var errorDetail = RedactPassword(errorOutput.Trim(), payload.ValuesJson);
+            if (errorDetail.Length > 2000)
+            {
+                errorDetail = errorDetail[..2000] + "…";
+            }
+            var errorMessage = process.ExitCode == 0
+                ? "远程操作没有返回有效结果。"
+                : $"PowerShell 远程操作失败，退出代码 {process.ExitCode}。";
+            if (errorDetail.Length > 0)
+            {
+                errorMessage += $" 错误详情：{errorDetail}";
+            }
             return RemoteExecutionResult.Failed(
-                process.ExitCode == 0
-                    ? "远程操作没有返回有效结果。"
-                    : $"PowerShell 远程操作失败，退出代码 {process.ExitCode}。");
+                errorMessage);
         }
         finally
         {
@@ -463,9 +499,34 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
         }
     }
 
+    private static string RedactPassword(string text, string? valuesJson)
+    {
+        if (text.Length == 0 || string.IsNullOrEmpty(valuesJson)) return text;
+        try
+        {
+            using var values = JsonDocument.Parse(valuesJson);
+            foreach (var property in values.RootElement.EnumerateObject())
+            {
+                if (
+                    string.Equals(property.Name, "password", StringComparison.OrdinalIgnoreCase) &&
+                    property.Value.ValueKind == JsonValueKind.String &&
+                    property.Value.GetString() is { Length: > 0 } password)
+                {
+                    return text.Replace(password, "[已脱敏]", StringComparison.Ordinal);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return text;
+        }
+        return text;
+    }
+
     private static async Task<string> ReadPowerShellOutputAsync(
         StreamReader reader,
-        Func<string, Task>? progressCallback)
+        Func<string, Task>? progressCallback,
+        string? valuesJson)
     {
         var output = new StringBuilder();
         while (await reader.ReadLineAsync() is { } line)
@@ -479,8 +540,51 @@ public sealed class WindowsRemoteExecutor(PortalStateStore store, ILogger<Window
                 continue;
             }
             output.AppendLine(line);
+            if (
+                progressCallback is not null &&
+                line.Length > 0 &&
+                !IsPowerShellResultLine(line))
+            {
+                var message = RedactPassword(line, valuesJson);
+                if (message.Length > 2000) message = message[..2000] + "…";
+                await progressCallback($"PowerShell: {message}");
+            }
         }
         return output.ToString();
+    }
+
+    private static async Task<string> ReadPowerShellErrorAsync(
+        StreamReader reader,
+        Func<string, Task>? progressCallback,
+        string? valuesJson)
+    {
+        var output = new StringBuilder();
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            output.AppendLine(line);
+            if (progressCallback is not null && line.Length > 0)
+            {
+                var message = RedactPassword(line, valuesJson);
+                if (message.Length > 2000) message = message[..2000] + "…";
+                await progressCallback($"PowerShell 错误: {message}");
+            }
+        }
+        return output.ToString();
+    }
+
+    private static bool IsPowerShellResultLine(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("success", out _) &&
+                document.RootElement.TryGetProperty("error", out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static RemoteExecutionResult? ParseResult(string output)
