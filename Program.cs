@@ -274,6 +274,8 @@ app.MapGet("/api/apps", async (PortalStateStore store) =>
     {
         item.Id,
         item.Name,
+        item.ExecutionMode,
+        item.ArgsTemplate,
         item.CreatedAt
     }).ToList());
     return Results.Json(apps);
@@ -334,6 +336,7 @@ app.MapPost("/api/apps", async (HttpContext context, PortalStateStore store) =>
         record.Id,
         record.Name,
         record.ExecutionMode,
+        record.ArgsTemplate,
         record.CreatedAt
     }, statusCode: 201);
 }).DisableAntiforgery();
