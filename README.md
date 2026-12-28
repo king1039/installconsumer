@@ -20,7 +20,7 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 - Build machine: .NET 10 SDK.
 - Portal server: IIS with the .NET 10 Hosting Bundle.
 - Target servers: Windows PowerShell Remoting enabled and reachable from the portal server. The IIS application-pool domain account must be logged into an unlocked desktop session on the target for the entire installation.
-- IIS HTTPS binding with a valid certificate.
+- An IIS HTTPS binding with a valid certificate is recommended. HTTP-only deployment should be limited to a trusted, isolated network because credentials and session cookies are not encrypted in transit.
 
 ## Publish and deploy the portal
 
@@ -32,7 +32,7 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 
 2. Copy the **contents** of `publish` to `D:\inscom\installconsumer\bin\Release\net10.0\publish`, then set the IIS site's physical path to that exact directory. The root must contain `InstallConsumer.dll` and `web.config`.
 3. Install the .NET 10 Hosting Bundle on the server if it is not already installed. An installed .NET 10 Hosting Bundle for `TatooOpsPortal` can host this application too.
-4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory and bind it to HTTPS. Set the pool's **Start Mode** to `AlwaysRunning`, **Idle Time-out** to `0`, **Maximum Worker Processes** to `1`, and **Disable Overlapped Recycle** to `True`; avoid recycling it during an installation. The included `web.config` configures ASP.NET Core Module and a 513 MiB upload limit. URL Rewrite and ARR are not needed.
+4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory. Bind it to HTTPS with a valid certificate (recommended), or use HTTP only on a trusted, isolated network. The authentication cookie follows the request scheme, so HTTP requests can authenticate but are not protected in transit. Set the pool's **Start Mode** to `AlwaysRunning`, **Idle Time-out** to `0`, **Maximum Worker Processes** to `1`, and **Disable Overlapped Recycle** to `True`; avoid recycling it during an installation. The included `web.config` configures ASP.NET Core Module and a 513 MiB upload limit. URL Rewrite and ARR are not needed.
 5. In IIS Authentication, enable Anonymous Authentication and disable Windows Authentication. The portal's own login protects its management APIs.
 6. Put mutable data outside the published application directory. In `web.config`, add an environment variable under the `<aspNetCore>` element, for example:
 
@@ -44,7 +44,7 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 
    Create that directory and grant Modify permission to the site's app-pool identity. It contains uploaded EXEs, task state, and temporary task payloads.
 7. Set the app-pool identity to the domain account used for remote installation, for example `DOMAIN\adm`. Grant that account local administrator and WinRM access on each target. The portal uses the app-pool identity with Kerberos; no password file or per-target credential is stored by the application.
-8. Recycle the app pool and open the site's HTTPS URL. Sign in with `admin` / `123456`, then change the default password on the **Change Password** page. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
+8. Recycle the app pool and open the site's HTTPS URL (or HTTP URL only for a trusted, isolated network). Sign in with `admin` / `123456`, then change the default password on the **Change Password** page. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
 
 `MAX_UPLOAD_BYTES` defaults to 512 MiB. The IIS request limit is 513 MiB to allow multipart overhead. If the application upload limit changes, set IIS `maxAllowedContentLength` slightly higher than the file limit.
 
