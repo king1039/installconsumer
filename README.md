@@ -27,22 +27,16 @@ All uploaded installers use the PasuConsumer interactive wizard. The runner matc
 1. Publish on a machine with the .NET 10 SDK:
 
    ```powershell
-   dotnet publish .\InstallConsumer.csproj -c Release -o .\bin\Release\net10.0\publish
+   dotnet publish .\InstallConsumer.csproj -c Release -o .\publish-current
    ```
 
-2. Copy the **contents** of `publish` to `D:\inscom\installconsumer\bin\Release\net10.0\publish`, then set the IIS site's physical path to that exact directory. The root must contain `InstallConsumer.dll` and `web.config`.
+2. Copy the **contents** of `publish-current` to the IIS site's physical directory and verify it contains `InstallConsumer.dll`, `web.config`, and the updated `public\index.html`. Set the IIS site's physical path to that exact directory. Application data is stored in the `data` subdirectory of this directory.
 3. Install the .NET 10 Hosting Bundle on the server if it is not already installed. An installed .NET 10 Hosting Bundle for `TatooOpsPortal` can host this application too.
-4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory. Bind it to HTTPS with a valid certificate (recommended), or use HTTP only on a trusted, isolated network. The authentication cookie follows the request scheme, so HTTP requests can authenticate but are not protected in transit. Set the pool's **Start Mode** to `AlwaysRunning`, **Idle Time-out** to `0`, **Maximum Worker Processes** to `1`, and **Disable Overlapped Recycle** to `True`; avoid recycling it during an installation. The included `web.config` configures ASP.NET Core Module and a 513 MiB upload limit. URL Rewrite and ARR are not needed.
+4. Create an IIS application pool with **.NET CLR: No Managed Code**, then create a site pointing to the publish directory. Bind it to HTTPS with a valid certificate (recommended), or use HTTP only on a trusted, isolated network. The authentication cookie follows the request scheme, so HTTP requests can authenticate but are not protected in transit. Set the pool's **Start Mode** to `AlwaysRunning`, **Idle Time-out** to `0`, **Maximum Worker Processes** to `1`, and **Disable Overlapped Recycle** to `True`; avoid recycling it during an installation. Grant the app-pool identity Modify permission to the publish directory's `data` folder. The included `web.config` configures ASP.NET Core Module, stores app data in `data`, and sets a 513 MiB upload limit. URL Rewrite and ARR are not needed.
 5. In IIS Authentication, enable Anonymous Authentication and disable Windows Authentication. The portal's own login protects its management APIs.
-6. Put mutable data outside the published application directory. In `web.config`, add an environment variable under the `<aspNetCore>` element, for example:
+6. App data is stored inside the published application directory at `data\state.json` and `data\uploads`. The included `web.config` sets `INSTALLCONSUMER_DATA_DIR` to the relative path `data`; the app resolves it under the IIS site's physical directory and creates the folder on startup.
 
-   ```xml
-   <environmentVariables>
-     <environmentVariable name="INSTALLCONSUMER_DATA_DIR" value="D:\inscom\installconsumer-data" />
-   </environmentVariables>
-   ```
-
-   Create that directory and grant Modify permission to the site's app-pool identity. It contains uploaded EXEs, task state, and temporary task payloads.
+   If migrating from an external data directory, stop the app pool and copy its `state.json` and `uploads` folder into the publish directory's `data` folder before starting the app. Keep a backup until the new deployment is verified.
 7. Set the app-pool identity to the domain account used for remote installation, for example `DOMAIN\adm`. Grant that account local administrator and WinRM access on each target. The portal uses the app-pool identity with Kerberos; no password file or per-target credential is stored by the application.
 8. Recycle the app pool and open the site's HTTPS URL (or HTTP URL only for a trusted, isolated network). Sign in with `admin` / `123456`, then change the default password on the **Change Password** page. Do not expose a separate application port; IIS hosts the ASP.NET Core process directly.
 
